@@ -41,10 +41,22 @@ export default function TableViewer({ artifact, onShareItem, sharedItemId }: Vie
   const share = (index: number, values: (string | null)[]) => {
     const id = `${dataset}:${index}`;
     select(id, id === selected ? column : -1);
+    const cells = data.columns.map(({ name }, j) => [name, values[j]]);
+    const row = data.edits?.[index - data.offset];
+    const details =
+      row && data.table
+        ? {
+            table: data.table,
+            rowId: row.rowId,
+            column: data.columns[column]?.name,
+            editableColumns: data.columns.flatMap(({ name }, j) => (row.types[j] ? [name] : [])),
+            cells,
+          }
+        : cells;
     onShareItem?.({
       id,
       label: `${data.table ? data.table + ' · ' : ''}Row ${index + 1}`.slice(0, 256),
-      details: JSON.stringify(data.columns.map(({ name }, j) => [name, values[j]])).slice(0, 4000),
+      details: JSON.stringify(details).slice(0, 4000),
     });
   };
   const rowKey = (event: KeyboardEvent, id: string, index: number, values: (string | null)[]) => {

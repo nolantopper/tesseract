@@ -256,7 +256,10 @@ export default function RasterViewer({
       }
     }
     const selection = groups.length > 1 ? `${group!.label} · ${label}` : label;
-    onShareItem({ id, label: selection, details: frame.details }, capture);
+    const details = frame.canRotate
+      ? JSON.stringify({ page: choice.group, preview: frame.details })
+      : frame.details;
+    onShareItem({ id, label: selection, details }, capture);
   };
 
   const useSelector = !!group?.labels && group.count > 1;

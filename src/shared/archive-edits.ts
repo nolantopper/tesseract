@@ -7,7 +7,7 @@ function renamedPath(path: string, name: string) {
   return safeEntry(path.slice(0, path.lastIndexOf('/') + 1) + name);
 }
 
-function checkZipExtras(view: DataView, start: number, length: number) {
+export function checkZipExtras(view: DataView, start: number, length: number) {
   const end = start + length;
   for (let cursor = start; cursor < end;) {
     if (cursor + 4 > end) throw new Error('Invalid ZIP extra field.');

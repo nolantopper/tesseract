@@ -30,6 +30,30 @@ export const selectionKey = ({
   objectId: string;
   face?: Pick<NonNullable<SelectedPart['face']>, 'kind' | 'index'>;
 }) => (face ? `${objectId}/${face.kind}/${face.index}` : objectId);
+const facePair = z.tuple([objectId, objectId]);
+export function selectedFacePair(parts?: SelectedPart[]): [string, string] {
+  if (
+    parts?.length !== 2 ||
+    !parts.every((part) => part.face) ||
+    selectionKey(parts[0]) === selectionKey(parts[1])
+  )
+    throw new Error(
+      'Select two different faces. Option-click (Alt-click) the first face, then Shift-Option-click (Shift-Alt-click) the second.',
+    );
+  return [selectionKey(parts[0]), selectionKey(parts[1])];
+}
+const measuredFace = z.object({
+  id: objectId,
+  objectName: z.string().max(200),
+});
+const faceMeasurement = z.object({
+  method: z.literal('minimum_surface_distance'),
+  faces: z.tuple([measuredFace, measuredFace]),
+  distance: z.number().finite().nonnegative(),
+  unit: z.enum(['m', 'mm', 'model units']),
+  worldDelta: xyz,
+});
+export type FaceMeasurement = z.infer<typeof faceMeasurement>;
 const modelJoint = z.object({
   id: objectId,
   name: z.string().max(200),
@@ -77,9 +101,15 @@ export const viewerContext = z.discriminatedUnion('kind', [
           color: color.optional(),
           textured: z.boolean().optional(),
           editableSurfaces: z.number().int().positive().optional(),
+          usdPrimPath: z.string().max(4096).optional(),
+          rhinoObjectId: z.string().max(36).optional(),
+          node: z.number().int().nonnegative().optional(),
+          primitive: z.number().int().nonnegative().optional(),
+          visible: z.boolean().optional(),
         }),
       )
       .max(maxModelParts),
+    highlightedPart: objectId.optional(),
     joints: z.array(modelJoint).max(maxModelJoints).optional(),
     canRotate: z.literal(true).optional(),
   }),
@@ -119,6 +149,15 @@ export const modelEditAction = z.discriminatedUnion('kind', [setColor, setFaceCo
 export const previewViewAction = z.discriminatedUnion('kind', [
   setColor,
   z
+    .object({
+      kind: z.literal('highlight_part'),
+      objectId,
+      face: selectedFace.pick({ kind: true, index: true }).strict().optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal('clear_highlight') }).strict(),
+  z.object({ kind: z.literal('measure_faces') }).strict(),
+  z
     .object({ kind: z.literal('set_joint'), jointId: objectId, value: z.number().finite() })
     .strict(),
   z
@@ -151,6 +190,7 @@ const viewAction = z.discriminatedUnion('kind', [
 export const viewCommand = z.object({
   id: z.string().uuid(),
   action: viewAction,
+  measurementFaces: facePair.optional(),
   save: z.literal(true).optional(),
 });
 const viewSample = z.object({
@@ -162,6 +202,7 @@ export const viewResult = z.object({
   id: z.string().uuid(),
   message: z.string().max(300),
   error: z.boolean().optional(),
+  measurement: faceMeasurement.optional(),
   samples: z.array(viewSample).max(20).optional(),
 });
 export const viewIdentity = z.object({
@@ -212,6 +253,19 @@ export type ViewSnapshot = z.infer<typeof viewSnapshot>;
 
 export function validateViewAction(context: ViewerContext | null, action: ViewAction) {
   switch (action.kind) {
+    case 'measure_faces':
+      if (context?.kind !== 'model') throw new Error('Open a model to measure two faces.');
+      return;
+    case 'clear_highlight':
+      if (context?.kind !== 'model') throw new Error('Open a model to clear its highlight.');
+      return;
+    case 'highlight_part':
+      if (
+        context?.kind !== 'model' ||
+        !context.objects.some(({ id, visible }) => id === action.objectId && visible !== false)
+      )
+        throw new Error('That part is unavailable in this preview.');
+      return;
     case 'rotate_model':
       if (context?.kind !== 'model' || !context.canRotate)
         throw new Error('This model cannot be rotated in place.');

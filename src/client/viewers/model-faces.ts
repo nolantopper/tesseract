@@ -1,4 +1,4 @@
-import { Triangle, Vector3, type Mesh } from 'three';
+import { InstancedMesh, Triangle, Vector3, type Mesh } from 'three';
 import type { SelectedPart } from '../../shared/view';
 import { cadSurfaces } from './model-parts';
 
@@ -101,6 +101,23 @@ export function findFace(mesh: Mesh, index: number, kind?: FaceKind): FacePatch 
   if (triangles.length < 2) return fallback;
   triangles.sort((a, b) => a - b);
   return { kind: 'planar', index: triangles[0], triangles };
+}
+
+export function worldFaceVertices(mesh: Mesh, face: FacePatch) {
+  if (mesh instanceof InstancedMesh)
+    throw new Error('This face selection does not identify an individual mesh instance.');
+  mesh.updateWorldMatrix(true, false);
+  const vertices = new Float64Array(face.triangles.length * 9);
+  const triangle = new Triangle();
+  let offset = 0;
+  for (const index of face.triangles) {
+    triangleAt(mesh, index, triangle);
+    for (const vertex of [triangle.a, triangle.b, triangle.c]) {
+      vertex.applyMatrix4(mesh.matrixWorld).toArray(vertices, offset);
+      offset += 3;
+    }
+  }
+  return vertices;
 }
 
 export function faceNormal(mesh: Mesh, face: FacePatch) {

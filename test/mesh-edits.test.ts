@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { parsePcd } from '../src/client/viewers/pcd.ts';
-import { rotateMeshSource } from '../src/client/viewers/mesh-edits.ts';
+import { rotateMeshSource, transformStlSource } from '../src/client/viewers/mesh-edits.ts';
 
 const decode = (value: ArrayBuffer | Uint8Array) => new TextDecoder().decode(value);
 
@@ -175,4 +176,57 @@ test('binary STL preserves the original header and per-facet attribute bytes', (
     );
   }
   assert.equal(edited.getUint16(132, true), 0x8fe7);
+});
+
+test('ASCII STL transforms mesh-local vertices and rotates normals without changing text layout', () => {
+  const source =
+    'solid hinge\r\n  facet normal 1\t0 +0\r\n    outer loop\r\n' +
+    '      vertex 1  0\t+0\r\n      vertex 1 1 0\r\n      vertex 1 0 1\r\n' +
+    '    endloop\r\n  endfacet\r\nendsolid hinge\r\n';
+  const input = arrayBuffer(source);
+  const output = transformStlSource(input, {
+    rotation: { axis: 'z', degrees: 45 },
+    translation: [5, 0, 3],
+    scale: 2,
+  });
+  const edited = decode(output);
+  assert.equal(decode(input), source);
+  assert.ok(edited.startsWith('solid hinge\r\n  facet normal '));
+  assert.match(edited, /\r\n      vertex \S+  \S+\t3\r\n/);
+  assert.ok(edited.endsWith('    endloop\r\n  endfacet\r\nendsolid hinge\r\n'));
+  const geometry = new STLLoader().parse(output);
+  const position = geometry.getAttribute('position');
+  const normal = geometry.getAttribute('normal');
+  assert.equal(position.count, 3);
+  assert.equal(position.getX(0), Math.fround(5 + Math.SQRT2));
+  assert.equal(position.getY(0), Math.fround(Math.SQRT2));
+  assert.equal(position.getZ(0), 3);
+  assert.equal(normal.getX(0), Math.fround(Math.SQRT1_2));
+  assert.equal(normal.getY(0), Math.fround(Math.SQRT1_2));
+  assert.equal(normal.getZ(0), 0);
+  geometry.dispose();
+});
+
+test('binary STL translation and scaling preserve facet normals, header, and custom attributes', () => {
+  const source = new ArrayBuffer(134);
+  new Uint8Array(source).set(new TextEncoder().encode('solid binary header'));
+  const input = new DataView(source);
+  input.setUint32(80, 1, true);
+  [0, 0, -1, 1, 2, 3, 2, 2, 3, 2, 1, 3].forEach((value, i) => {
+    input.setFloat32(84 + i * 4, value, true);
+  });
+  input.setUint16(132, 0x3a95, true);
+  const output = transformStlSource(source, { scale: 0.5, translation: [1, -2, 4] });
+  const edited = new DataView(output);
+  assert.deepEqual(new Uint8Array(output, 0, 96), new Uint8Array(source, 0, 96));
+  assert.deepEqual(
+    Array.from({ length: 9 }, (_, i) => edited.getFloat32(96 + i * 4, true)),
+    [1.5, -1, 5.5, 2, -1, 5.5, 2, -1.5, 5.5],
+  );
+  assert.equal(edited.getUint16(132, true), 0x3a95);
+  const geometry = new STLLoader().parse(output);
+  assert.deepEqual(Array.from(geometry.getAttribute('position').array).slice(0, 3), [1.5, -1, 5.5]);
+  geometry.dispose();
+  assert.throws(() => transformStlSource(source, { scale: -2 }), /positive STL scale/);
+  assert.throws(() => transformStlSource(source, { scale: 1e40 }), /exceeds float32 range/);
 });

@@ -112,6 +112,11 @@ async function decompress(data: ArrayBuffer, kind: string) {
   return decoded;
 }
 
+export async function openArchiveModule() {
+  const wasmBinary = await (await fetch(archiveWasm)).arrayBuffer();
+  return createArchive({ wasmBinary });
+}
+
 export async function unpackExtended(data: ArrayBuffer, kind: string, name: string) {
   if (data.byteLength > archiveLimit) throw new Error('Archive exceeds 64 MiB.');
   if (kind === 'xz' || kind === 'bz2' || kind === 'zst') {
@@ -121,8 +126,7 @@ export async function unpackExtended(data: ArrayBuffer, kind: string, name: stri
     );
     return { [path]: await decompress(data, kind) };
   }
-  const wasmBinary = await (await fetch(archiveWasm)).arrayBuffer();
-  const module = await createArchive({ wasmBinary });
+  const module = await openArchiveModule();
   const source = module._malloc(data.byteLength);
   if (!source) throw new Error('Cannot allocate archive preview.');
   let archive = 0;

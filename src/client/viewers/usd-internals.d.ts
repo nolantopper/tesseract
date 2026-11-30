@@ -8,6 +8,11 @@ declare module 'three/examples/jsm/loaders/usd/USDAParser.js' {
 }
 declare module 'three/examples/jsm/loaders/usd/USDCParser.js' {
   export class USDCParser {
+    paths: string[];
+    tokens: string[];
+    _buildPathsFromCompressed(indices: Int32Array, tokens: Int32Array, jumps: Int32Array): void;
+    _readInlinedValue(rep: { typeEnum: number; getInlinedValue(): number }): unknown;
+    _readArrayValue(rep: { payload: number }): unknown;
     parseData(data: ArrayBuffer): {
       specsByPath: Record<string, { specType: number; fields: Record<string, any> }>;
     };
@@ -19,6 +24,7 @@ declare module 'three/examples/jsm/loaders/usd/USDComposer.js' {
     assets: Record<string, any>;
     externalVariantSelections: Record<string, string>;
     specsByPath: Record<string, { specType: number; fields: Record<string, any> }>;
+    applyTransform(obj: Object3D, fields: Record<string, any>, attrs?: Record<string, any>): void;
     _buildHierarchy(parent: Object3D, path: string): void;
     _findSingleMesh(group: Group): Mesh | null;
     _resolveReference(reference: string, variants?: Record<string, string>): Group | null;

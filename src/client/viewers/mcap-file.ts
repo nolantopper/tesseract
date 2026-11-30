@@ -35,15 +35,6 @@ export function plotMcap(artifact: Artifact, plot: McapPlot, signal: AbortSignal
   return readRecording<McapPlotSeries[]>(artifact, { kind: 'plot', query: plot }, signal);
 }
 
-export function renameMcapTopic(
-  artifact: Artifact,
-  channelId: number,
-  topic: string,
-  signal: AbortSignal,
-) {
-  return readRecording<Uint8Array>(artifact, { kind: 'rename', channelId, topic }, signal);
-}
-
 function readRecording<Result>(
   artifact: Artifact,
   request: McapRecordingRequest,

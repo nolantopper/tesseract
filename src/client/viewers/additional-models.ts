@@ -196,6 +196,7 @@ async function readRhino(data: ArrayBuffer, wasm: ArrayBuffer, root: Group, warn
           throw new Error('Rhino geometry exceeds the preview limit.');
         }
         object.name = attributes.name || `Rhino object ${i + 1}`;
+        object.userData.rhinoObjectId = attributes.id;
         root.add(object);
       } finally {
         source?.delete();

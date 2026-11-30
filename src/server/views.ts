@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { validateViewAction } from '../shared/view.js';
+import { selectedFacePair, validateViewAction } from '../shared/view.js';
 import type {
   ViewAction,
   ViewCommand,
@@ -93,11 +93,13 @@ export class SharedViews {
     const view = this.get(identity);
     if (view.command) throw new Error('A change is still pending. Read the preview status first.');
     validateViewAction(view.snapshot.context, action);
-    if (!['capture', 'mcap_sample'].includes(action.kind)) {
+    const measurementFaces =
+      action.kind === 'measure_faces' ? selectedFacePair(view.snapshot.selected?.parts) : undefined;
+    if (!['capture', 'mcap_sample', 'measure_faces'].includes(action.kind)) {
       view.image = undefined;
       view.imageMatchesSnapshot = false;
     }
-    view.command = { id: randomUUID(), action };
+    view.command = { id: randomUUID(), action, ...(measurementFaces && { measurementFaces }) };
     return view.command;
   }
 

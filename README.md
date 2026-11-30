@@ -41,13 +41,24 @@ Double-click a part, row, map feature, or supported preview to share it with Cod
 
 ## Edit the open file
 
-Open the file directly in the Codex sidebar. Where a format and file support an edit, the panel shows an edit control next to the selection or preview. Save writes the original file through Codex and updates the open preview. Native panels refresh on file-change notifications when Codex supports them. Older hosts check for workspace revisions or reread versioned native files at a rate based on file size, up to the usual preview limit. If a save hits a conflict, wait for the refresh or reopen the file before trying again. The file must have a writable Codex resource and fit within the 64 MiB save limit. Some editors have lower limits or require a specific encoding. Picker files and nested archive entries are preview sessions. GLB preview recolors can be exported with **Save copy** where the host supports downloads.
+Open the file directly in the Codex sidebar. Ask Codex to recolor selected model parts, STEP faces, or an SVG background. Some other edits have controls in the preview. Save writes the original file through Codex and updates the open preview. Native panels refresh on file-change notifications when Codex supports them. Older hosts check for workspace revisions or reread versioned native files at a rate based on file size, up to the usual preview limit. If a save hits a conflict, wait for the refresh or reopen the file before trying again. The file must have a writable Codex resource and fit within the 64 MiB save limit. Some editors have lower limits or require a specific encoding. Picker files and nested archive entries are preview sessions. GLB preview recolors can be exported with **Save copy** where the host supports downloads.
+
+### Edit with Codex
+
+In a Codex file tab with agent tools enabled, select the part or item you want to edit and describe the change. For example, open `bench-vise.glb`, select a jaw, and ask “Duplicate this jaw, move the copy 20 mm to the right, and make it blue. Show me the draft before saving.” The draft opens in the original file’s tab. **Save** updates the original by default when the tab is writable. Use **Save copy** to export a separate file or **Discard** to close the draft.
+
+- **GLB and glTF scenes.** Move, rotate, scale, rename, duplicate, hide, or change the material of selected nodes. Codex can stage several scene operations as one edit. Plain closed GLB triangle meshes also support a cylindrical cut.
+- **USD scenes.** Add geometric primitives or triangle meshes, duplicate a part or group as static geometry, or remove and restore parts. Select a prim to move, rotate, scale, resize, hide, or recolor it. Resize applies to supported primitives and display color applies to unbound geometry. Edits to a USDZ with a binary root retain the original layer and bundled assets.
+- **Other formats.** Codex can stage the format-aware edits listed below, subject to the encoding and size limits of each editor.
+- **External edits.** Codex can preview a same-format replacement created by another tool in a configured workspace folder. This works for files whose formats have no built-in editor. Stage the replacement in the original file’s tab and review it there before saving.
 
 | Files                                                       | In-place edit                                                                                                                                                                                                                        |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | GLB, glTF                                                   | Recolor a selected part. A solid recolor replaces its base color texture.                                                                                                                                                            |
-| STEP/STP                                                    | Recolor a supported CAD face. Hold Option or Alt and click the face. Up to 8 MiB.                                                                                                                                                    |
-| STL, OBJ, PLY, PCD                                          | Rotate supported geometry by 90°. Up to 8 MiB. PCD requires ASCII or uncompressed binary with no stored viewpoint.                                                                                                                   |
+| STEP/STP                                                    | Recolor a CAD face or supported part, or rename a STEP product. Hold Option or Alt and click to select a face. Up to 8 MiB.                                                                                                          |
+| STL                                                         | Translate, uniformly scale, or rotate ASCII and binary meshes by any angle around a coordinate axis. Up to 8 MiB.                                                                                                                    |
+| USDA, text USD, USDZ                                        | Add, duplicate, remove, restore, transform, resize, hide, or recolor supported parts. Up to 64 MiB.                                                                                                                                  |
+| OBJ, PLY, PCD                                               | Rotate supported geometry by 90°. Up to 8 MiB. PCD requires ASCII or uncompressed binary with no stored viewpoint.                                                                                                                   |
 | MCAP                                                        | Rename a channel without changing its message payloads or timestamps.                                                                                                                                                                |
 | ZIP, NPZ, TAR, GZ/GZIP/TGZ                                  | Rename supported entries. GZIP edits the stored filename.                                                                                                                                                                            |
 | SQLite                                                      | Update a text or numeric value in a supported standalone table.                                                                                                                                                                      |
@@ -59,7 +70,28 @@ Open the file directly in the Codex sidebar. Where a format and file support an 
 | MOV/QT, MP4, M4V, MKV, MKA, WebM, WEBA, MP3, WAV, OGG, FLAC | Trim supported tracks with codec-copy output. Available cut points depend on the tracks.                                                                                                                                             |
 | UTF-8 text                                                  | Edit text up to 256 KiB.                                                                                                                                                                                                             |
 
-The other formats below are currently preview-only in Tesseract. Codex’s native registration determines which editor receives a file.
+### More format-specific edits
+
+| Files                                                    | What you can ask Codex to do                                                                                                                                                 |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| USDC                                                     | Move a prim or change a supported primitive dimension when the crate stores a unique, uncompressed numeric value.                                                            |
+| URDF, SDF, MJCF                                          | Set joint limits or place named simulation elements in their authored coordinate frames.                                                                                     |
+| 3MF, AMF, DAE                                            | Position a 3MF build item, change AMF units, or correct a Collada document’s meters per unit.                                                                                |
+| IFC, DXF, IGES                                           | Rename an IFC object by Express ID, recolor a DXF layer, or label an IGES directory entity.                                                                                  |
+| FBX, 3DS, Rhino 3DM, BREP                                | Rename an ASCII FBX model or a Rhino object, translate a 3DS mesh, change its document scale, or position an elementary BREP location.                                       |
+| LAS, LAZ, VTK, VTP, VTU, E57                             | Translate supported point coordinates or rename an E57 scan.                                                                                                                 |
+| Shapefile, Parquet, NPZ                                  | Shift a shape or a dataset in its native coordinates, edit Parquet key/value metadata, or change a value in a named NumPy array. Shapefile edits apply to the open SHP file. |
+| MCAP, ROS1 bag                                           | Trim MCAP by absolute log time and channel. Rename an uncompressed ROS1 topic using a name of the same encoded length.                                                       |
+| ZIP, CBZ                                                 | Add, replace, or remove a member of an ordinary unsigned archive. New contents can be text or binary.                                                                        |
+| XZ, Bzip2, Zstandard, ISO                                | Replace text in a compressed stream, rename an entry in a supported compressed TAR, or set an ISO volume label.                                                              |
+| 7z, RAR, CAB                                             | Rename an entry in supported archive layouts with a same-length name.                                                                                                        |
+| PNG, JPEG, WebP, SVG, GIF, AVIF                          | Crop, resize, or flip a supported static bitmap, adjust an SVG viewBox or GIF playback speed, or rotate a supported AVIF.                                                    |
+| MP4, M4V, MOV, 3GP, 3G2, MPEG                            | Rotate a video track or set the display aspect ratio of supported MPEG streams.                                                                                              |
+| WAV, AIFF, AVI, WMV and supported audio/video containers | Adjust PCM gain, trim AIFF, or edit a supported container’s title.                                                                                                           |
+
+Small UTF-8 source files such as USDA, glTF, OBJ, GeoJSON, SVG and robot XML also support direct source edits. For a change that needs another format writer, Codex can stage its output in the original tab. Advanced callers can stage checked byte insertions, deletions and replacements. Byte edits require the caller to update format-specific offsets and checksums.
+
+Codex’s native registration determines which editor receives a file.
 
 ## What you can preview
 
@@ -93,7 +125,7 @@ The CAD importers show static geometry with supported materials. Rhino surfaces 
 
 In a focused 3D preview, press **0** for perspective, **1** for front, **2** for right, **3** for back, **4** for left, **5** for top, or **6** for bottom. **Home** fits the model.
 
-Option-click (Alt-click on Windows or Linux) selects a face in a mesh. Option-double-click adds or removes it from chat. Shared context includes the parent part, face index, hit coordinates, and surface normal.
+Option-click (Alt-click on Windows or Linux) selects a face in a mesh. Shift-Option-click (Shift-Alt-click) a second face and ask Codex for the shortest distance between them. Codex reports the measurement in chat using the current pose and displayed mesh. Option-double-click adds or removes a face from chat. Shared context includes the parent part, face index, hit coordinates, and surface normal.
 
 Drag a movable link to pose hinge and slide joints in URDF, SDF link trees, and MuJoCo models. Drag the background to orbit. On the focused viewport, press Page Up or Page Down to choose a joint, use the arrow keys to move it, and press R to reset the pose. Chat can read the pose and move a joint with `set_joint`, in radians or meters, while the model is shared. Limits come from the file. Unbounded joints have a finite preview range. Simulation previews are kinematic, without physics, controllers, or plugins.
 

@@ -722,9 +722,10 @@ export async function cadDecoder(signal?: AbortSignal, kind = 'cad'): Promise<Ar
 
 export async function embeddedParserWorker(assetUrl: string, signal: AbortSignal): Promise<Worker> {
   // Vite emits the worker asset. The host bridge supplies its bytes inside the sandbox.
-  const kind = /\/(advanced|extended-archive|cad|data|raster|structured)\.worker\.js$/.exec(
-    assetUrl,
-  )?.[1];
+  const kind =
+    /\/(advanced|extended-archive|cad|data|geometry|raster|structured)\.worker\.js$/.exec(
+      assetUrl,
+    )?.[1];
   if (!kind) throw new Error('Unknown parser worker.');
   const gzip = await readBundledBytes('artifact_parser_script', kind, signal);
   const stream = new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip'));

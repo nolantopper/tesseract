@@ -11,19 +11,36 @@ import {
   SphereGeometry,
   PlaneGeometry,
   Mesh,
+  Matrix4,
   type Object3D,
 } from 'three';
 import { USDAParser } from 'three/examples/jsm/loaders/usd/USDAParser.js';
-import { USDCParser } from 'three/examples/jsm/loaders/usd/USDCParser.js';
+import { CrateArrayParser as USDCParser } from './usdc-parser';
 import { USDComposer } from 'three/examples/jsm/loaders/usd/USDComposer.js';
 import { decodeZipEntry, indexZip, readZipEntry } from '../../shared/zip';
 
 type Layer = ReturnType<USDAParser['parseData']>;
+export type UsdSpecs = Layer['specsByPath'];
 type LoadAsset = (path: string) => Promise<ArrayBuffer>;
 const maxBytes = 64 * 1024 * 1024;
 const maxValues = 18_000_000;
 const isCrate = (data: ArrayBuffer) => new TextDecoder().decode(data.slice(0, 8)) === 'PXR-USDC';
 const layerName = (path: string) => /\.(usd|usda|usdc)$/i.test(path);
+export const usdPrimPath = /^(?:\/[A-Za-z_][A-Za-z_0-9]*)+$/;
+export const usdAdjustment = 'xformOp:transform:tesseract';
+
+function applyTextPrimMetadata(tree: Record<string, unknown>, specs: UsdSpecs, parent = '') {
+  for (const [key, value] of Object.entries(tree)) {
+    const name = /^(?:def|over)\s+(?:[\w:]+\s+)?"([A-Za-z_][A-Za-z_0-9]*)"$/.exec(key)?.[1];
+    if (!name || !value || typeof value !== 'object') continue;
+    const path = `${parent}/${name}`;
+    const body = value as Record<string, unknown>;
+    const fields = specs[path]?.fields;
+    if (fields && (body.active === 'false' || body.active === 'true'))
+      fields.active = body.active === 'true';
+    applyTextPrimMetadata(body, specs, path);
+  }
+}
 
 function resolvePath(base: string, relative: string, packaged: boolean) {
   if (!relative || relative.length > 4096 || /[\\\0?#]|^[a-z][a-z0-9+.-]*:|^\//i.test(relative))
@@ -39,11 +56,43 @@ function resolvePath(base: string, relative: string, packaged: boolean) {
 }
 
 class StaticUsdComposer extends USDComposer {
+  constructor(private exposePaths = true) {
+    super();
+  }
+
+  applyTransform(object: Object3D, fields: Record<string, any>, attrs: Record<string, any> = {}) {
+    const order = attrs.xformOpOrder ?? fields.xformOpOrder;
+    const offset = attrs[usdAdjustment] ?? fields[usdAdjustment];
+    if (!Array.isArray(order) || !Array.isArray(offset) || offset.length !== 16) {
+      super.applyTransform(object, fields, attrs);
+      return;
+    }
+    const index = order[0] === '!resetXformStack!' ? 1 : 0;
+    if (order[index] !== usdAdjustment) {
+      super.applyTransform(object, fields, attrs);
+      return;
+    }
+    const original = order.filter((op) => op !== usdAdjustment);
+    // Keep an empty authored stack distinct from the composer's unordered legacy fallback.
+    super.applyTransform(object, fields, {
+      ...attrs,
+      xformOpOrder: original.length ? original : ['!resetXformStack!'],
+    });
+    object.matrix.premultiply(new Matrix4().fromArray(offset));
+    object.matrix.decompose(object.position, object.quaternion, object.scale);
+    object.matrixAutoUpdate = false;
+  }
+
   _buildHierarchy(parent: Object3D, path: string) {
+    const start = parent.children.length;
     super._buildHierarchy(parent, path);
-    for (const child of parent.children) {
+    for (const child of parent.children.slice(start)) {
       const prim = path === '/' ? `/${child.name}` : `${path}/${child.name}`;
-      if (this.specsByPath[prim]?.fields.typeName !== 'Points') continue;
+      const spec = this.specsByPath[prim];
+      if (!spec || spec.specType !== 6) continue;
+      if (this.exposePaths && usdPrimPath.test(prim) && prim.length <= 4096)
+        child.userData.usdPrimPath ??= prim;
+      if (spec.fields.typeName !== 'Points') continue;
       const positions = this.specsByPath[`${prim}.points`]?.fields.default as number[] | undefined;
       if (!positions?.length) continue;
       if (
@@ -77,7 +126,7 @@ class StaticUsdComposer extends USDComposer {
         '/': { ...root, fields: { ...root?.fields, upAxis: 'Y' } },
       },
     };
-    const object = new StaticUsdComposer().compose(nested, this.assets, {
+    const object = new StaticUsdComposer(false).compose(nested, this.assets, {
       ...variants,
       ...this.externalVariantSelections,
     });
@@ -213,11 +262,7 @@ function validateLayer(layer: Layer) {
   }
 }
 
-export async function parseUsd(
-  data: ArrayBuffer,
-  loadAsset: LoadAsset,
-  name = 'scene.usd',
-): Promise<{ object: Object3D; warnings: string[] }> {
+export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name = 'scene.usd') {
   if (data.byteLength > maxBytes) throw new Error('USD exceeds the 64 MiB preview limit.');
   const warnings = new Set<string>();
   const assets: Record<string, Layer> = Object.create(null);
@@ -280,10 +325,20 @@ export async function parseUsd(
         if (!/^\uFEFF?#usda 1\.0(?:\r?\n|$)/.test(text))
           throw new Error('USD layer header is invalid.');
         const parser = new USDAParser();
-        const header = parser.parseText(text)['#usda 1.0'];
+        const tree = parser.parseText(text);
+        const header = tree['#usda 1.0'];
         subLayers = [...String(header?.subLayers ?? '').matchAll(/@([^@]+)@/g)].map((m) => m[1]);
         // Treat authored overrides as sparse definitions so sublayer opinions can merge.
         layer = parser.parseData(text.replace(/^(\s*)over\s+/gm, '$1def '));
+        applyTextPrimMetadata(tree, layer.specsByPath);
+        for (const [path, spec] of Object.entries(layer.specsByPath)) {
+          if (!Array.isArray(spec.fields.xformOpOrder)) continue;
+          layer.specsByPath[`${path}.xformOpOrder`] = {
+            specType: 1,
+            fields: { typeName: 'token[]', default: spec.fields.xformOpOrder },
+          };
+          delete spec.fields.xformOpOrder;
+        }
       }
       validateLayer(layer);
       for (const [specPath, spec] of Object.entries(layer.specsByPath)) {
@@ -336,7 +391,17 @@ export async function parseUsd(
     }
   };
 
-  await load(rootName, packaged ? undefined : data);
+  const layer = await load(rootName, packaged ? undefined : data);
+  return { layer, rootName, rootKey: aliases.get(rootName)!, assets, warnings };
+}
+
+export async function parseUsd(
+  data: ArrayBuffer,
+  loadAsset: LoadAsset,
+  name = 'scene.usd',
+): Promise<{ object: Object3D; warnings: string[]; empty?: true }> {
+  const { rootKey, assets, warnings } = await loadUsdStage(data, loadAsset, name);
+  let inactiveGeometry = false;
   for (const [key, layer] of Object.entries(assets)) {
     const prepared: Layer = {
       specsByPath: Object.fromEntries(
@@ -346,21 +411,38 @@ export async function parseUsd(
         ]),
       ),
     };
+    const excluded = new Set<string>();
+    const inactive = new Set<string>();
     for (const [path, spec] of Object.entries(prepared.specsByPath)) {
-      if (!path.endsWith('.visibility') || spec.fields.default !== 'invisible') continue;
-      const prim = path.slice(0, -'.visibility'.length);
-      for (const candidate of Object.keys(prepared.specsByPath))
-        if (
-          candidate === prim ||
-          candidate.startsWith(`${prim}/`) ||
-          candidate.startsWith(`${prim}.`)
-        )
-          delete prepared.specsByPath[candidate];
+      if (spec.specType === 6 && spec.fields.active === false) {
+        excluded.add(path);
+        inactive.add(path);
+      }
+      if (path.endsWith('.visibility') && spec.fields.default === 'invisible')
+        excluded.add(path.slice(0, -'.visibility'.length));
+    }
+    if (excluded.size) {
+      for (const [path, spec] of Object.entries(prepared.specsByPath)) {
+        let prim = path.split('.')[0];
+        while (prim && !excluded.has(prim)) prim = prim.slice(0, prim.lastIndexOf('/'));
+        if (prim) {
+          if (
+            key === rootKey &&
+            inactive.has(prim) &&
+            spec.specType === 6 &&
+            ['Mesh', 'Points', 'Cube', 'Sphere', 'Cylinder', 'Cone', 'Capsule', 'Plane'].includes(
+              spec.fields.typeName,
+            )
+          )
+            inactiveGeometry = true;
+          delete prepared.specsByPath[path];
+        }
+      }
     }
     addPrimitives(prepared, warnings);
     assets[key] = prepared;
   }
-  const object = new StaticUsdComposer().compose(assets[aliases.get(rootName)!], assets);
+  const object = new StaticUsdComposer().compose(assets[rootKey], assets);
   let vertices = 0;
   const emptyMeshes: Object3D[] = [];
   object.traverse((child) => {
@@ -379,6 +461,7 @@ export async function parseUsd(
   });
   for (const empty of emptyMeshes) empty.removeFromParent();
   if (emptyMeshes.length) warnings.add('USD meshes without point data are not displayed.');
+  if (!vertices && inactiveGeometry) return { object, warnings: [...warnings], empty: true };
   if (!vertices)
     throw new Error(warnings.size ? [...warnings].join(' ') : 'No renderable USD geometry found.');
   return { object, warnings: [...warnings] };

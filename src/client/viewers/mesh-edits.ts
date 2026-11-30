@@ -11,22 +11,79 @@ const number = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 const negate = (value: string) =>
   value.startsWith('-') ? value.slice(1) : '-' + value.replace(/^\+/, '');
 
-// Edit source coordinates so faces, groups, material references, and STL attributes survive.
-export function rotateMeshSource(bytes: ArrayBuffer, format: RotatableMesh, axis: RotationAxis) {
-  const [a, b] = axes[axis];
-  if (format === 'ply' || format === 'pcd') return rotateCloud(bytes, format, a, b);
-  if (format === 'stl' && bytes.byteLength >= 84) {
+type StlTransform = {
+  rotation?: { axis: RotationAxis; degrees: number };
+  translation?: [number, number, number];
+  scale?: number;
+};
+
+// Apply scale and rotation about the mesh origin, then translate only its vertices.
+export function transformStlSource(bytes: ArrayBuffer, transform: StlTransform): ArrayBuffer {
+  const { rotation, translation = [0, 0, 0], scale = 1 } = transform;
+  if (
+    !Number.isFinite(scale) ||
+    scale <= 0 ||
+    translation.length !== 3 ||
+    Array.from(translation).some((value) => !Number.isFinite(value)) ||
+    (rotation && (!Object.hasOwn(axes, rotation.axis) || !Number.isFinite(rotation.degrees)))
+  )
+    throw new Error('Use a positive STL scale and finite rotation and translation values.');
+
+  const angle = rotation ? rotation.degrees % 360 : 0;
+  const [a, b] = axes[rotation?.axis ?? 'x'];
+  const radians = (angle * Math.PI) / 180;
+  const cosine = Math.cos(radians);
+  const sine = Math.sin(radians);
+  const movesVertices = scale !== 1 || translation.some((value) => value !== 0);
+  const rotate = (point: number[]) => {
+    const first = point[a];
+    const second = point[b];
+    switch (angle) {
+      case 0:
+        break;
+      case 90:
+      case -270:
+        [point[a], point[b]] = [-second, first];
+        break;
+      case -90:
+      case 270:
+        [point[a], point[b]] = [second, -first];
+        break;
+      case 180:
+      case -180:
+        [point[a], point[b]] = [-first, -second];
+        break;
+      default:
+        point[a] = first * cosine - second * sine;
+        point[b] = first * sine + second * cosine;
+    }
+  };
+  const editTuple = (point: number[], normal: boolean) => {
+    if (!normal && scale !== 1) {
+      for (let i = 0; i < 3; i++) point[i] *= scale;
+    }
+    rotate(point);
+    if (!normal && movesVertices) {
+      for (let i = 0; i < 3; i++) {
+        if (translation[i] !== 0) point[i] += translation[i];
+      }
+    }
+    if (point.some((value) => !Number.isFinite(Math.fround(value))))
+      throw new Error('An STL coordinate exceeds float32 range.');
+  };
+
+  if (bytes.byteLength >= 84) {
     const source = new DataView(bytes);
     const faces = source.getUint32(80, true);
     if (faces > 0 && 84 + 50 * faces === bytes.byteLength) {
       const output = bytes.slice(0);
       const edited = new DataView(output);
+      const point = [0, 0, 0];
       for (let start = 84; start < bytes.byteLength; start += 50) {
         for (let tuple = start; tuple < start + 48; tuple += 12) {
-          const first = tuple + 4 * a;
-          const second = tuple + 4 * b;
-          edited.setUint32(first, source.getUint32(second, true) ^ 0x80000000, true);
-          edited.setUint32(second, source.getUint32(first, true), true);
+          for (let i = 0; i < 3; i++) point[i] = source.getFloat32(tuple + 4 * i, true);
+          editTuple(point, tuple === start);
+          for (let i = 0; i < 3; i++) edited.setFloat32(tuple + 4 * i, point[i], true);
         }
       }
       return output;
@@ -34,14 +91,57 @@ export function rotateMeshSource(bytes: ArrayBuffer, format: RotatableMesh, axis
   }
 
   const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  if (format === 'stl' && !/^\uFEFF?solid\b/.test(source))
+  if (!/^[\t \uFEFF]*solid\b/i.test(source))
     throw new Error('This STL does not have a supported source layout.');
-  if (format === 'obj' && /^[\t ]*(?:call|csh)(?=[\t ])/m.test(source))
+  let hasVertex = false;
+  const output = source.replace(
+    /^([\t ]*)(facet[\t ]+normal|vertex)([\t ]+)([^\r\n]*)/gim,
+    (_, indent: string, keyword: string, gap: string, tail: string) => {
+      const fields = /^(\S+)([\t ]+)(\S+)([\t ]+)(\S+)(.*)$/.exec(tail);
+      if (!fields) throw new Error('An STL coordinate could not be read.');
+      const values = [fields[1], fields[3], fields[5]];
+      if (values.some((value) => !number.test(value)))
+        throw new Error('An STL coordinate could not be read.');
+      const original = values.map(Number);
+      const point = original.slice();
+      const normal = keyword.toLowerCase().startsWith('facet');
+      if (!normal) hasVertex = true;
+      editTuple(point, normal);
+      if ((angle === 90 || angle === -270) && (normal || !movesVertices)) {
+        [values[a], values[b]] = [negate(values[b]), values[a]];
+      } else {
+        for (let i = 0; i < 3; i++) {
+          if (!Object.is(original[i], point[i]))
+            values[i] = Object.is(point[i], -0) ? '-0' : String(point[i]);
+        }
+      }
+      return (
+        indent +
+        keyword +
+        gap +
+        values[0] +
+        fields[2] +
+        values[1] +
+        fields[4] +
+        values[2] +
+        fields[6]
+      );
+    },
+  );
+  if (!hasVertex) throw new Error('This STL has no editable vertices.');
+  return new TextEncoder().encode(output).buffer;
+}
+
+// Edit source coordinates so faces, groups, material references, and STL attributes survive.
+export function rotateMeshSource(bytes: ArrayBuffer, format: RotatableMesh, axis: RotationAxis) {
+  const [a, b] = axes[axis];
+  if (format === 'ply' || format === 'pcd') return rotateCloud(bytes, format, a, b);
+  if (format === 'stl') return transformStlSource(bytes, { rotation: { axis, degrees: 90 } });
+
+  const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (/^[\t ]*(?:call|csh)(?=[\t ])/m.test(source))
     throw new Error('An OBJ with external instructions cannot be rotated.');
-  const records =
-    format === 'obj'
-      ? /^([\t \uFEFF]*v(?:n)?[\t ]+)([^\r\n]*)/gm
-      : /^([\t ]*(?:facet[\t ]+normal|vertex)[\t ]+)([^\r\n]*)/gm;
+  const records = /^([\t \uFEFF]*v(?:n)?[\t ]+)([^\r\n]*)/gm;
   let touched = false;
   const output = source.replace(records, (_, prefix: string, tail: string) => {
     const fields = /^(\S+)([\t ]+)(\S+)([\t ]+)(\S+)(.*)$/.exec(tail);

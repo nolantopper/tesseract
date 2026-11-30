@@ -17,10 +17,11 @@ import { parseVtkXml } from './vtk-xml';
 import { parseLas, parseLaz } from './las';
 import { parsePcd } from './pcd';
 import { parseUsd } from './usd';
+import { editUsdPrim, type UsdEdit } from './usd-edits';
 import { parseSimulation } from './simulation';
 import { objectFromParts, partsFromObject, disposeModel, type Part } from './model-parts';
 import type { Joint } from './model-joints';
-import { repaintStepFace, type StepFacePaint } from './step-edits';
+import { editStep, type StepEdit } from './step-edits';
 
 export type { Part } from './model-parts';
 let nextRequest = 0;
@@ -38,7 +39,8 @@ self.onmessage = async (
     name?: string;
     data: ArrayBuffer;
     wasm?: ArrayBuffer;
-    stepPaint?: StepFacePaint;
+    stepEdit?: StepEdit;
+    usdEdit?: UsdEdit;
     requestId?: number;
     error?: string;
     parts?: Part[];
@@ -53,9 +55,19 @@ self.onmessage = async (
   }
   try {
     const { format, data } = event.data;
-    if (format === 'step' && event.data.stepPaint) {
+    if (format.startsWith('usd') && event.data.usdEdit) {
+      const bytes = await editUsdPrim(
+        data,
+        event.data.name ?? 'scene.usd',
+        event.data.usdEdit,
+        (path) => request('asset', { path }),
+      );
+      self.postMessage({ bytes: bytes.buffer }, { transfer: [bytes.buffer] });
+      return;
+    }
+    if (format === 'step' && event.data.stepEdit) {
       const cad = await initCad({ wasmBinary: event.data.wasm! });
-      const bytes = repaintStepFace(new Uint8Array(data), event.data.stepPaint, cad.ReadStepFile);
+      const bytes = editStep(new Uint8Array(data), event.data.stepEdit, cad.ReadStepFile);
       self.postMessage({ bytes }, { transfer: [bytes] });
       return;
     }
@@ -110,6 +122,10 @@ self.onmessage = async (
             },
           );
       try {
+        if ('empty' in parsed && parsed.empty) {
+          self.postMessage({ empty: true });
+          return;
+        }
         parts.push(...partsFromObject(parsed.object));
       } finally {
         disposeModel(parsed.object);

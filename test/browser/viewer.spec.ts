@@ -209,6 +209,45 @@ for (const [file, name] of [
   });
 }
 
+test('Codex measures the thickness between two live face selections without changing the view', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const source = Buffer.from(
+    '<sdf version="1.7"><world name="test"><model name="solid"><link name="link"><visual name="block"><geometry><box><size>0.12 0.08 0.04</size></box></geometry></visual></link></model></world></sdf>',
+  );
+  const frame = await openWritableFixture(page, 'block.sdf', source);
+  const canvas = await frontView(frame);
+  const measure = () => runSiteTool(frame, 'tesseract_measure_faces');
+  expect(await measure()).toHaveProperty('error');
+  const bounds = (await canvas.boundingBox())!;
+  await canvas.click({
+    position: { x: bounds.width * 0.48, y: bounds.height * 0.5 },
+    modifiers: ['Alt'],
+  });
+  const first = await canvas.getAttribute('data-selected-part');
+  expect(await measure()).toHaveProperty('error');
+  await canvas.press('3');
+  await canvas.click({
+    position: { x: bounds.width * 0.47, y: bounds.height * 0.5 },
+    modifiers: ['Alt', 'Shift'],
+  });
+  const second = await canvas.getAttribute('data-selected-part');
+  expect(second).not.toBe(first);
+  const before = await canvas.screenshot();
+  const result = (await measure()) as { measurement: { distance: number; worldDelta: number[] } };
+  expect(result).toMatchObject({
+    measurement: {
+      method: 'minimum_surface_distance',
+      unit: 'm',
+      faces: [{ id: first }, { id: second }],
+    },
+  });
+  expect(result.measurement.distance).toBeCloseTo(0.08, 7);
+  expect(result.measurement.worldDelta[2]).toBeCloseTo(-0.08, 7);
+  expect((await canvas.screenshot()).equals(before)).toBe(true);
+});
+
 test('IFC faces share distinct context on the same part and clear independently', async ({
   page,
 }) => {
@@ -287,6 +326,10 @@ test('IFC faces share distinct context on the same part and clear independently'
         ],
       },
     });
+  await changeView(identity, { kind: 'measure_faces' });
+  expect(await getView(identity)).toMatchObject({
+    lastResult: { measurement: { distance: 0, faces: [{ id: front }, { id: top }] } },
+  });
   await canvas.screenshot({ path: 'test-results/ifc-faces.png' });
   await canvas.dblclick({ position: topPosition, modifiers: ['Alt'] });
   await expect(canvas).toHaveAttribute('data-chat-parts', front);
@@ -1105,11 +1148,69 @@ async function changeView(identity: ViewIdentity, action: ViewAction) {
   expect((await getView(identity))?.lastResult).not.toMatchObject({ error: true });
 }
 
+test('Codex points at a workcell part and clears it without moving the user selection', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const source = await readFile(resolve('samples/simulation/world.sdf'));
+  const frame = await openWritableFixture(page, 'world.sdf', source);
+  const { canvas, position } = await pickVisiblePart(frame);
+  const selected = await canvas.getAttribute('data-selected-part');
+  const read = () => runSiteTool(frame, 'tesseract_read_view');
+  const change = (action: object) => runSiteTool(frame, 'tesseract_change_view', { action });
+  const { snapshot } = (await read()) as {
+    snapshot: { context: { objects: { name: string; id: string }[] } };
+  };
+  const part = snapshot.context.objects.find(({ name }) => name === 'right/right_box')!;
+  const before = await canvas.screenshot();
+  expect(await change({ kind: 'highlight_part', objectId: part.id })).toMatchObject({
+    message: expect.stringContaining('Highlighted'),
+  });
+  expect(await read()).toMatchObject({ snapshot: { context: { highlightedPart: part.id } } });
+  await expect(canvas).toHaveAttribute('data-selected-part', selected!);
+  const after = await canvas.screenshot({ path: 'test-results/workcell-agent-highlight.png' });
+  expect(after.equals(before)).toBe(false);
+  expect(await change({ kind: 'highlight_part', objectId: 'object-9999' })).toHaveProperty('error');
+  expect(await read()).toMatchObject({ snapshot: { context: { highlightedPart: part.id } } });
+  const face = { kind: 'triangle', index: 0 };
+  expect(await change({ kind: 'highlight_part', objectId: part.id, face })).toHaveProperty(
+    'message',
+  );
+  expect(await read()).toMatchObject({
+    snapshot: { context: { highlightedPart: part.id + '/triangle/0' } },
+  });
+  expect(await change({ kind: 'clear_highlight' })).toHaveProperty('message');
+  expect((await canvas.screenshot()).equals(before)).toBe(true);
+  await change({ kind: 'highlight_part', objectId: part.id });
+  expect(selected).not.toBe(part.id);
+  await canvas.click({ position });
+  expect(await read()).not.toHaveProperty('snapshot.context.highlightedPart');
+  await expect(canvas).toHaveAttribute('data-selected-part', selected!);
+
+  const background = { x: 8, y: 8 };
+  await canvas.click({ position: background });
+  await expect(canvas).not.toHaveAttribute('data-selected-part', /.+/);
+  await change({ kind: 'highlight_part', objectId: part.id });
+  const bounds = (await canvas.boundingBox())!;
+  const x = bounds.x + background.x;
+  const y = bounds.y + background.y;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y + 15, { steps: 4 });
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.up();
+  expect(await read()).toMatchObject({ snapshot: { context: { highlightedPart: part.id } } });
+  await canvas.click({ position: background });
+  expect(await read()).not.toHaveProperty('snapshot.context.highlightedPart');
+  await expect(canvas).toBeVisible();
+});
+
 test.describe('model selection outline', () => {
   test.use({ deviceScaleFactor: 2 });
 
   for (const theme of ['dark', 'light'] as const) {
     test(`a single click draws a visible theme outline in ${theme} mode`, async ({ page }) => {
+      await mockSiteTools(page);
       const input = { path: 'bench-vise.glb' };
       const result = await client.callTool({ name: 'artifact_open', arguments: input });
       const frame = await openEmbedded(page, {
@@ -1170,6 +1271,13 @@ test.describe('model selection outline', () => {
       // At 2x, a 2 CSS px stroke covers three or four full device pixels depending on alignment.
       expect(pixels.thickness).toBeGreaterThanOrEqual(3);
       expect(pixels.thickness).toBeLessThanOrEqual(4);
+      const point = (action: object) => runSiteTool(frame, 'tesseract_change_view', { action });
+      expect(await point({ kind: 'highlight_part', objectId: 'object-1' })).toHaveProperty(
+        'message',
+      );
+      const agentPixels = await readPixels(await canvas.screenshot({ scale: 'device' }));
+      expect(agentPixels.thickness).toBe(pixels.thickness);
+      expect(await point({ kind: 'clear_highlight' })).toHaveProperty('message');
       await canvas.dblclick({ position: fixed });
       await expect(canvas).toHaveAttribute('data-chat-parts', 'object-1');
       const shared = await canvas.screenshot({
@@ -1177,6 +1285,7 @@ test.describe('model selection outline', () => {
         scale: 'css',
       });
       const filled = await readPixels(shared);
+      expect(agentPixels.body).toEqual(filled.body);
       expect(
         filled.body.every((value, i) =>
           theme === 'dark' ? value > pixels.body[i] + 5 : value < pixels.body[i] - 5,
@@ -1699,7 +1808,12 @@ test('chat recolors a GLB opened by the host and saves a copy from the same pane
   expect((await getView(identity))?.snapshot).toMatchObject({
     context: {
       objects: expect.arrayContaining([
-        { id: objectId, name: expect.any(String), color: '#ff0000', textured: false },
+        expect.objectContaining({
+          id: objectId,
+          name: expect.any(String),
+          color: '#ff0000',
+          textured: false,
+        }),
       ]),
     },
   });
@@ -2785,28 +2899,40 @@ for (const resourceUpdates of [true, false]) {
   });
 }
 
-test('renames an MCAP topic in the native file session', async ({ page }) => {
-  const input = { file: { name: 'robot.mcap', resourceUri: 'host-resource://writable-mcap' } };
+test('renames an MCAP topic through Codex without inline edit controls', async ({ page }) => {
+  await mockSiteTools(page);
   const source = await readFile(resolve('samples/robot.mcap'));
-  const result = await client.callTool({ name: 'artifact_open_file', arguments: input });
-  const frame = await openEmbedded(page, {
-    input,
-    result,
-    fileResource: {
-      uri: input.file.resourceUri,
-      mimeType: 'application/octet-stream',
-      blob: source.toString('base64'),
-    },
-    writeFile: true,
+  const frame = await openWritableFixture(page, 'robot.mcap', source);
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      snapshot: { recording: { topics: { id: number; name: string }[] } };
+    };
+  await expect(frame.getByRole('button', { name: '/joint_states', exact: true })).toBeVisible();
+  await expect(frame.getByRole('button', { name: /^Rename / })).toHaveCount(0);
+  const { artifactId, revision, snapshot } = await read();
+  const topic = snapshot.recording.topics.find(({ name }) => name === '/joint_states');
+  expect(topic).toBeDefined();
+
+  const name = '/arm/joint_states';
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'rename_recording_channel', channelId: topic!.id, name },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  const renamed = frame.getByRole('button', { name, exact: true });
+  await expect(renamed).toBeVisible();
+  const draft = await read();
+  await runSiteTool(frame, 'tesseract_finish_file_edit', {
+    artifactId: draft.artifactId,
+    revision: draft.revision,
   });
-  const rename = 'Rename /joint_states';
-  await frame.getByRole('button', { name: rename, exact: true }).click();
-  await frame.getByRole('textbox', { name: rename, exact: true }).fill('/arm/joint_states');
-  await frame.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-saved-file', /\S/);
-  await expect(
-    frame.getByRole('button', { name: 'Rename /arm/joint_states', exact: true }),
-  ).toBeVisible();
+  await expect(frame.getByRole('group', { name: 'Review file edit' })).toHaveCount(0);
+  await expect(renamed).toBeVisible();
 });
 
 test('the open STEP panel renders both its own save and an external revision', async ({ page }) => {
@@ -3161,17 +3287,126 @@ test('renames a GeoJSON feature in its open file', async ({ page }) => {
   ).toHaveCount(1);
 });
 
-test('a visual GLB color edit saves to the original and reloads with the new material', async ({
+test('an agent stages a map edit and can preview a general replacement before saving', async ({
   page,
 }) => {
+  await mockSiteTools(page);
+  const source = await readFile(resolve('test/fixtures/structured/tracks.geojson'));
+  const frame = await openWritableFixture(page, 'tracks.geojson', source);
+  const mapFeature = frame.getByRole('combobox', { name: 'Map feature' });
+  await mapFeature.selectOption({ label: 'Downtown route' });
+  const featureId = await mapFeature.inputValue();
+  const original = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  const { artifactId, revision } = original;
+  expect(original).toMatchObject({
+    editing: {
+      fileActions: ['rename_map_feature', 'replace_text', 'replace_text_match'],
+      replace: true,
+    },
+  });
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'rename_map_feature', featureId, name: 'Agent route' },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  const review = frame.getByRole('group', { name: 'Review file edit' });
+  await expect(mapFeature.locator('option').filter({ hasText: 'Agent route' })).toHaveCount(1);
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-file', /\S/);
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'rename_map_feature', featureId, name: 'Stale route' },
+    }),
+  ).toMatchObject({ error: expect.stringMatching(/changed/) });
+  await review.getByRole('button', { name: 'Discard' }).click();
+  await expect(mapFeature.locator('option').filter({ hasText: 'Downtown route' })).toHaveCount(1);
+  const replacement = Buffer.from(source.toString().replace('Downtown route', 'Replacement route'));
+  const path = resolve(temp, 'replacement.geojson');
+  await writeFile(path, replacement);
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_replacement', {
+      artifactId,
+      revision,
+      replacement: { path },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  await expect(mapFeature.locator('option').filter({ hasText: 'Replacement route' })).toHaveCount(
+    1,
+  );
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-file', /\S/);
+  await page.locator('html').evaluate((element) => {
+    element.dataset.forceConflict = 'true';
+  });
+  await review.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(frame.getByRole('alert')).toContainText('The file changed');
+  await expect(review).toBeVisible();
+  await expect(mapFeature.locator('option').filter({ hasText: 'Replacement route' })).toHaveCount(
+    1,
+  );
+  await page.locator('html').evaluate((element) => {
+    delete element.dataset.forceConflict;
+  });
+  await review.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-saved-file',
+    replacement.toString('base64'),
+  );
+  await expect(review).toHaveCount(0);
+  await expect(mapFeature.locator('option').filter({ hasText: 'Replacement route' })).toHaveCount(
+    1,
+  );
+});
+
+test('an archive entry draft can be discarded back to the same entry', async ({ page }) => {
+  await mockSiteTools(page);
+  await open(page, resolve(temp, 'bundle.zip'));
+  const frame = page.frameLocator('#app');
+  await frame.getByRole('searchbox', { name: 'Filter entries' }).fill('readme');
+  await frame.getByRole('button', { name: 'nested/readme.txt', exact: true }).click();
+  await expect(frame.getByText('archive contents', { exact: true })).toBeVisible();
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'replace_text', text: 'edited archive entry' },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  await expect(frame.getByText('edited archive entry', { exact: true })).toBeVisible();
+  const review = frame.getByRole('group', { name: 'Review file edit' });
+  await expect(review.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await review.getByRole('button', { name: 'Discard' }).click();
+  await expect(frame.getByText('archive contents', { exact: true })).toBeVisible();
+  expect(await runSiteTool(frame, 'tesseract_read_view')).toMatchObject({ artifactId, revision });
+});
+
+test('an agent recolors the selected GLB part and the saved material reloads', async ({ page }) => {
   await mockSiteTools(page);
   const original = await readFile(resolve('samples/bracket.glb'));
   const frame = await openWritableFixture(page, 'bracket.glb', original);
   const { canvas } = await pickVisiblePart(frame);
   const objectId = await canvas.getAttribute('data-selected-part');
-  await frame.getByRole('button', { name: 'Edit color' }).click();
-  await frame.getByLabel('Part color').fill('#ff0000');
-  await frame.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(frame.getByRole('button', { name: 'Edit color' })).toHaveCount(0);
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_edit_model', {
+      artifactId,
+      revision,
+      action: { kind: 'set_color', objectId, color: '#ff0000' },
+    }),
+  ).toMatchObject({ message: /^Saved / });
 
   const host = page.locator('html');
   await expect(host).toHaveAttribute('data-saved-file', /\S/);
@@ -3186,7 +3421,12 @@ test('a visual GLB color edit saves to the original and reloads with the new mat
         name: 'bracket.glb',
         context: {
           objects: expect.arrayContaining([
-            { id: objectId, color: '#ff0000', name: expect.any(String), textured: false },
+            expect.objectContaining({
+              id: objectId,
+              color: '#ff0000',
+              name: expect.any(String),
+              textured: false,
+            }),
           ]),
         },
       },
@@ -3208,7 +3448,9 @@ test('an agent glTF color edit saves to the original document without changing b
     'bracket.gltf',
     Buffer.from(JSON.stringify(source)),
   );
-  await expect(frame.locator(readyModel)).toBeVisible();
+  const { canvas } = await pickVisiblePart(frame);
+  const objectId = await canvas.getAttribute('data-selected-part');
+  await expect(frame.getByRole('button', { name: 'Edit color' })).toHaveCount(0);
   const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
     artifactId: string;
     revision: string;
@@ -3217,7 +3459,7 @@ test('an agent glTF color edit saves to the original document without changing b
     await runSiteTool(frame, 'tesseract_edit_model', {
       artifactId,
       revision,
-      action: { kind: 'set_color', objectId: 'object-0', color: '#ff0000' },
+      action: { kind: 'set_color', objectId, color: '#ff0000' },
     }),
   ).toMatchObject({ message: /^Saved / });
   const host = page.locator('html');
@@ -3246,6 +3488,7 @@ test('an agent saves the selected STEP face color without replacing the CAD geom
   expect(Number(parserReads)).toBeGreaterThan(0);
   const { canvas } = await pickVisiblePart(frame, true);
   await expect(canvas).toHaveAttribute('data-selected-part', /\/surface\//);
+  await expect(frame.getByRole('button', { name: 'Edit color' })).toHaveCount(0);
   const [, objectId, face] = /^(object-\d+)\/surface\/(\d+)$/.exec(
     (await canvas.getAttribute('data-selected-part'))!,
   )!;
@@ -3278,6 +3521,44 @@ test('an agent saves the selected STEP face color without replacing the CAD geom
     .not.toBe(revision);
   await expect(frame.locator(readyModel)).toBeVisible();
   await expect(host).toHaveAttribute('data-parser-reads', parserReads!);
+});
+
+test('Codex can change an SVG background from chat without a viewer color picker', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>');
+  const path = resolve(temp, 'drawing.svg');
+  await writeFile(path, svg);
+  await open(page, path);
+  const frame = page.frameLocator('#app');
+  const image = frame.getByRole('img', { name: 'drawing.svg' });
+  await expect(image).toBeVisible();
+  await expect(frame.locator('input[type="color"]')).toHaveCount(0);
+  await expect(frame.getByRole('button', { name: 'Set background' })).toHaveCount(0);
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'set_svg_background', color: '#224466' },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() =>
+      image.evaluate(async (element: HTMLImageElement) => {
+        await element.decode();
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(element, 0, 0);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+      }),
+    )
+    .toEqual([34, 68, 102, 255]);
 });
 
 test('rotating a writable STL visually saves vertices and leaves the facet data intact', async ({
@@ -3339,4 +3620,445 @@ test('a native FLAC trim reopens audio with a shorter duration', async ({ page }
   expect(edited.subarray(0, 4).toString()).toBe('fLaC');
   await expect(frame.getByRole('button', { name: 'Trim', exact: true })).toBeVisible();
   await expect.poll(getDuration).toBeLessThan(duration);
+});
+
+test('an agent previews, discards, and saves a batched bench vise edit', async ({ page }) => {
+  await mockSiteTools(page);
+  const source = await readFile(resolve('samples/bench-vise.glb'));
+  const frame = await openWritableFixture(page, 'bench-vise.glb', source);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  type Panel = {
+    artifactId: string;
+    revision: string;
+    snapshot: {
+      context: { objects: { name: string; node: number; primitive: number; color?: string }[] };
+    };
+  };
+  const readPanel = async () => (await runSiteTool(frame, 'tesseract_read_view')) as Panel;
+  const draft = frame.getByRole('group', { name: 'Review file edit' });
+  const host = page.locator('html');
+
+  const stageJawCopy = async () => {
+    const { artifactId, revision, snapshot } = await readPanel();
+    const jaw = snapshot.context.objects.find(({ name }) => name === 'Fixed jaw');
+    expect(jaw).toMatchObject({ node: 1, primitive: 0 });
+    expect(
+      await runSiteTool(frame, 'tesseract_stage_gltf_edit', {
+        artifactId,
+        revision,
+        edits: [
+          { kind: 'duplicate', node: jaw!.node, as: 'jawCopy', name: 'Blue jaw' },
+          { kind: 'translate', node: 'jawCopy', offset: [0.02, 0, 0] },
+          { kind: 'set_color', node: 'jawCopy', color: '#0066ff' },
+        ],
+      }),
+    ).toMatchObject({ status: 'staged', name: 'bench-vise.glb' });
+    await expect(draft.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    await expect
+      .poll(async () => (await readPanel()).snapshot.context.objects)
+      .toContainEqual(expect.objectContaining({ name: 'Blue jaw', node: 4, color: '#0066ff' }));
+    expect(await host.getAttribute('data-saved-file')).toBeNull();
+  };
+
+  await stageJawCopy();
+  await draft.getByRole('button', { name: 'Discard' }).click();
+  await expect(draft).toHaveCount(0);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  await expect.poll(async () => (await readPanel()).snapshot.context.objects).toHaveLength(4);
+
+  await stageJawCopy();
+  const { artifactId, revision } = await readPanel();
+  await runSiteTool(frame, 'tesseract_finish_file_edit', {
+    artifactId,
+    revision,
+  });
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const bytes = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
+  const end = 20 + bytes.readUInt32LE(12);
+  const edited = JSON.parse(bytes.toString('utf8', 20, end));
+  expect(edited.nodes[4]).toMatchObject({ name: 'Blue jaw', translation: [0.02, 0, 0] });
+  expect(bytes.subarray(end)).toEqual(source.subarray(20 + source.readUInt32LE(12)));
+  await expect(draft).toHaveCount(0);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  await expect
+    .poll(async () => (await readPanel()).snapshot.context.objects)
+    .toContainEqual(expect.objectContaining({ name: 'Blue jaw', node: 4, color: '#0066ff' }));
+});
+
+for (const [name, part, primPath] of [
+  ['workcell.usda', 'Left_station', '/Workcell/Left_station'],
+  ['workcell.usdz', 'Left_station', '/Workcell/Left_station'],
+  ['binary.usdz', 'cube', '/World/geom/cube'],
+]) {
+  test(`Codex stages and saves a rendered prim edit in ${name}`, async ({ page }) => {
+    await mockSiteTools(page);
+    const crate = name === 'binary.usdz';
+    const original = crate
+      ? Buffer.from(
+          zipSync({ 'scene.usdc': await readFile(resolve(temp, 'scene.usdc')) }, { level: 0 }),
+        )
+      : await readFile(
+          name.endsWith('.usda') ? resolve('samples/simulation', name) : resolve(temp, name),
+        );
+    const frame = await openWritableFixture(page, name, original);
+    const canvas = frame.locator(readyModel);
+    await expect(canvas).toBeVisible();
+    type Panel = {
+      artifactId: string;
+      revision: string;
+      editing: { fileActions: string[] };
+      snapshot: { context: { objects: { name: string; usdPrimPath: string }[] } };
+    };
+    const read = async () => (await runSiteTool(frame, 'tesseract_read_view')) as Panel;
+    await expect
+      .poll(async () => (await read()).snapshot.context?.objects)
+      .toContainEqual(expect.objectContaining({ name: part, usdPrimPath: primPath }));
+    const { artifactId, revision, editing } = await read();
+    expect(editing.fileActions).toContain('edit_usd_prim');
+    const result = await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'edit_usd_prim', primPath, translation: [1, 0, 0], visible: false },
+    });
+    expect(result).toMatchObject({ status: 'staged' });
+    const review = frame.getByRole('group', { name: 'Review file edit' });
+    await expect(review.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    await expect(canvas).toBeVisible();
+    await expect
+      .poll(async () => (await read()).snapshot.context?.objects)
+      .not.toContainEqual(expect.objectContaining({ usdPrimPath: primPath }));
+    const host = page.locator('html');
+    expect(await host.getAttribute('data-saved-file')).toBeNull();
+    await review.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(host).toHaveAttribute('data-saved-file', /\S/);
+    const bytes = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
+    const files = name.endsWith('.usdz') ? unzipSync(bytes) : undefined;
+    const edited = files ? Buffer.from(Object.values(files)[0]).toString() : bytes.toString();
+    expect(edited).toContain('token visibility = "invisible"');
+    expect(edited).toContain('matrix4d xformOp:transform:tesseract');
+    if (crate) expect(files?.['scene.usdc']).toEqual(unzipSync(original)['scene.usdc']);
+    await expect(review).toHaveCount(0);
+    await expect(canvas).toBeVisible();
+  });
+}
+
+test('Codex stages and saves a scaled and translated STL', async ({ page }) => {
+  await mockSiteTools(page);
+  const original = await readFile(resolve('samples/bracket.stl'));
+  const frame = await openWritableFixture(page, 'bracket.stl', original);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'transform_stl', scale: 2, translation: [7, 0, 0] },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  const save = frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  await save.click();
+  const host = page.locator('html');
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const bytes = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
+  expect(bytes.readFloatLE(96)).toBeCloseTo(original.readFloatLE(96) * 2 + 7);
+  expect(bytes.subarray(84, 96)).toEqual(original.subarray(84, 96));
+  await expect(frame.locator(readyModel)).toBeVisible();
+});
+
+test('Codex previews STEP part color and a product rename in the same draft', async ({ page }) => {
+  await mockSiteTools(page);
+  const original = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stp'),
+  );
+  const frame = await openWritableFixture(page, 'cube.step', original);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      snapshot: { context: { objects: { id: string; name: string }[] } };
+    };
+  const first = await read();
+  const id = first.snapshot.context.objects[0].id;
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId: first.artifactId,
+      revision: first.revision,
+      action: { kind: 'recolor_step_part', objectId: id, color: '#ff0000' },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  const save = frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  const draft = await read();
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId: draft.artifactId,
+      revision: draft.revision,
+      action: { kind: 'rename_step_product', name: 'Calibration block' },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  await expect(save).toBeEnabled();
+  await expect
+    .poll(async () => (await read()).snapshot.context.objects)
+    .toContainEqual(expect.objectContaining({ name: 'Calibration block' }));
+  await save.click();
+  const host = page.locator('html');
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const text = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64').toString();
+  expect(text).toContain('Calibration block');
+  expect(text).toMatch(/COLOUR_RGB\('',1\.0+,0\.0+,0\.0+\)/);
+  await expect(frame.locator(readyModel)).toBeVisible();
+});
+
+test('Codex can add, duplicate, modify, and remove USDZ parts in one draft', async ({ page }) => {
+  await mockSiteTools(page);
+  const source = await readFile(resolve(temp, 'workcell.usdz'));
+  const frame = await openWritableFixture(page, 'workcell.usdz', source);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      snapshot: { context: { objects: { usdPrimPath: string }[] } };
+    };
+  const save = frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true });
+  const apply = async (action: object) => {
+    const { artifactId, revision } = await read();
+    expect(
+      await runSiteTool(frame, 'tesseract_stage_file_edit', { artifactId, revision, action }),
+    ).toMatchObject({ status: 'staged' });
+    await expect(save).toBeEnabled();
+  };
+
+  await apply({
+    kind: 'add_usd_part',
+    primPath: '/Workcell/Tool',
+    shape: { type: 'Cylinder', dimensions: { radius: 0.25, height: 1 } },
+  });
+  await apply({
+    kind: 'duplicate_usd_part',
+    primPath: '/Workcell/Left_station',
+    name: 'BackupStation',
+    translation: [0, -2, 0],
+  });
+  await apply({ kind: 'edit_usd_prim', primPath: '/Workcell/Tool', dimensions: { height: 2 } });
+  await apply({ kind: 'remove_usd_part', primPath: '/Workcell/Left_station' });
+
+  const activePaths = async () =>
+    (await read()).snapshot.context.objects.map(({ usdPrimPath }) => usdPrimPath);
+  await expect
+    .poll(activePaths)
+    .toEqual(expect.arrayContaining(['/Workcell/Tool', '/Workcell/BackupStation/Left_station']));
+  expect(await activePaths()).not.toContain('/Workcell/Left_station');
+  const host = page.locator('html');
+  expect(await host.getAttribute('data-saved-file')).toBeNull();
+  await save.click();
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const output = unzipSync(Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64'));
+  const text = Buffer.from(Object.values(output)[0]).toString();
+  expect(text).toContain('double height = 2');
+  expect(text).toContain('active = false');
+  await expect(frame.locator(readyModel)).toBeVisible();
+  await expect.poll(activePaths).toContain('/Workcell/BackupStation/Left_station');
+});
+
+test('Rhino object rename stages against the file UUID and saves the native model', async ({
+  page,
+}) => {
+  test.setTimeout(60000);
+  await mockSiteTools(page);
+  const source = await readFile(resolve('test/fixtures/geometry/block.3dm'));
+  const frame = await openWritableFixture(page, 'block.3dm', source);
+  await expect(frame.locator(readyModel)).toBeVisible({ timeout: 15000 });
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      snapshot: { context: { objects: { name: string; rhinoObjectId: string }[] } };
+    };
+  const current = await read();
+  const target = current.snapshot.context.objects[0];
+  expect(target.name).toBe('Fixture block');
+  expect(target.rhinoObjectId).toMatch(/^[0-9a-f-]{36}$/);
+  const name = 'Machined block';
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId: current.artifactId,
+      revision: current.revision,
+      action: { kind: 'rename_rhino_object', objectId: target.rhinoObjectId, name },
+    }),
+  ).toMatchObject({ status: 'staged' });
+
+  const object = async () => (await read()).snapshot.context?.objects[0];
+  await expect.poll(object).toMatchObject({ name, rhinoObjectId: target.rhinoObjectId });
+  const host = page.locator('html');
+  expect(await host.getAttribute('data-saved-file')).toBeNull();
+  await frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true })
+    .click();
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const saved = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
+  expect(saved.subarray(0, 32)).toEqual(source.subarray(0, 32));
+  await expect(frame.locator(readyModel)).toBeVisible();
+  await expect.poll(object).toMatchObject({ name, rhinoObjectId: target.rhinoObjectId });
+});
+
+test('Codex can rename an FBX model and save the rendered draft in place', async ({ page }) => {
+  await mockSiteTools(page);
+  const source = await readFile(resolve('test/fixtures/geometry/block.fbx'));
+  const frame = await openWritableFixture(page, 'block.fbx', source);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'rename_fbx_model', modelId: '1001', name: 'Rotor' },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  await frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true })
+    .click();
+  const host = page.locator('html');
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  expect(Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64').toString()).toContain(
+    'Model::Rotor',
+  );
+  await expect(frame.locator(readyModel)).toBeVisible();
+});
+
+test('Codex stages compressed text through the archive worker and saves the rendered edit', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await mockSiteTools(page);
+  const source = await readFile(resolve('test/fixtures/archives/notes.txt.xz'));
+  const frame = await openWritableFixture(page, 'notes.txt.xz', source);
+  await expect(frame.getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible({
+    timeout: 20_000,
+  });
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: {
+        kind: 'replace_compressed_text',
+        find: 'preview fixture',
+        replacement: 'reviewed draft',
+      },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  const save = frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  await frame.getByRole('button', { name: 'notes.txt', exact: true }).click();
+  await expect(frame.getByLabel('Text preview')).toContainText('Archive reviewed draft');
+  const host = page.locator('html');
+  expect(await host.getAttribute('data-saved-file')).toBeNull();
+  await save.click();
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const bytes = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
+  expect(bytes.subarray(0, 6)).toEqual(source.subarray(0, 6));
+});
+
+test('SafeWorld office crate renders in the native panel', async ({ page }) => {
+  const path = resolve('samples/external/safeworld-office/office_preview.usd');
+  test.skip(!existsSync(path), 'Local SafeWorld office scene is optional.');
+  const frame = await openNativeFixture(page, path);
+  await expect(frame.locator(readyModel)).toBeVisible({ timeout: 20000 });
+});
+
+test('a drag just inside a mesh rotates at the camera position', async ({ page }) => {
+  const frame = await openWritableFixture(
+    page,
+    'room.usda',
+    Buffer.from('#usda 1.0\ndef Cube "Room"\n{\n double size = 2\n}\n'),
+  );
+  const canvas = await frontView(frame);
+  const bounds = (await canvas.boundingBox())!;
+  await canvas.evaluate((element) => {
+    const gl = (element as HTMLCanvasElement).getContext('webgl2')!;
+    const draw = gl.drawElements.bind(gl);
+    const record = () => {
+      const program = gl.getParameter(gl.CURRENT_PROGRAM);
+      const location = gl.getUniformLocation(program, 'modelViewMatrix');
+      if (location) {
+        const m = new DOMMatrix(
+          Array.from(gl.getUniform(program, location) as Float32Array),
+        ).inverse();
+        element.setAttribute('data-test-eye', JSON.stringify([m.m41, m.m42, m.m43, m.m31]));
+      }
+    };
+    gl.drawElements = (...args) => {
+      record();
+      draw(...args);
+    };
+    const arrays = gl.drawArrays.bind(gl);
+    gl.drawArrays = (...args) => {
+      record();
+      arrays(...args);
+    };
+  });
+  const x = bounds.x + bounds.width / 2,
+    y = bounds.y + bounds.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, -3000);
+  const eye = async () => JSON.parse((await canvas.getAttribute('data-test-eye'))!) as number[];
+  await expect.poll(async () => (await eye())?.[2]).toBeLessThan(1);
+  const before = await eye();
+  expect(before[2]).toBeGreaterThan(0.45);
+  // Back toward the front wall, cross it, then return to the original interior view.
+  const motion = await canvas.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const depth = () => JSON.parse(element.getAttribute('data-test-eye')!)[2] as number;
+    const steps: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const start = depth();
+      element.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 12,
+          clientX: rect.x + rect.width / 2,
+          clientY: rect.y + rect.height / 2,
+          cancelable: true,
+          bubbles: true,
+        }),
+      );
+      steps.push(depth() - start);
+    }
+    return { steps, end: depth() };
+  });
+  expect(motion.end).toBeGreaterThan(1);
+  expect(motion.steps[0] / motion.steps.at(-1)!).toBeCloseTo(1, 2);
+  const slowest = Math.min(...motion.steps) / Math.max(...motion.steps);
+  expect(slowest).toBeGreaterThan(0.249);
+  expect(slowest).toBeLessThan(0.27);
+  await canvas.press('Home');
+  await page.mouse.wheel(0, -3000);
+  await expect.poll(async () => (await eye())[2]).toBeCloseTo(before[2], 4);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y + 12, { steps: 6 });
+  await page.mouse.up();
+  const after = await eye();
+  expect(Math.abs(after[3] - before[3])).toBeGreaterThan(0.05);
+  for (let i = 0; i < 3; i++) expect(after[i]).toBeCloseTo(before[i], 4);
 });

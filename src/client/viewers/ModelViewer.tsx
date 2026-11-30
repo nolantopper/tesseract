@@ -1,3 +1,7 @@
+import { measurementUnit, measureInWorker } from './measure-faces';
+import type { FaceMeasurement } from '../../shared/view';
+import { partBounds } from './model-bounds';
+import { scrollModelCamera, surfaceScrollScale } from './model-scroll';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -32,11 +36,17 @@ import {
 } from '../backend';
 import { repaintGlb, repaintGltf, type GlbPaint } from './glb-edits';
 import { isRotatableMesh, rotateMeshSource, type RotationAxis } from './mesh-edits';
-import type { StepFacePaint } from './step-edits';
+import { editStepFile } from './step-file';
 import { Icon } from '../Icon';
 import { buildPose, type Joint, type JointHandle } from './model-joints';
 import { dragJoint } from './model-joint-drag';
-import { faceNormal, faceOverlay, findFace, type FacePatch } from './model-faces';
+import {
+  faceNormal,
+  faceOverlay,
+  findFace,
+  worldFaceVertices,
+  type FacePatch,
+} from './model-faces';
 import './model-edit.css';
 
 type PaintablePart = Omit<GlbPaint, 'color'> & {
@@ -46,7 +56,6 @@ type PaintablePart = Omit<GlbPaint, 'color'> & {
 type Drawable = T.Mesh | T.Points | T.LineSegments;
 type Target = { object: Drawable; face?: FacePatch };
 type Highlight = { target: Target; group: T.Group; update: () => void; dispose: () => void };
-type ColorTarget = { objectId: string; faceIndex?: number; color: string };
 const modelViews: Record<string, [number, number, number]> = {
   '0': [1, 1, 1],
   '1': [0, 0, 1],
@@ -84,13 +93,17 @@ export default function ModelViewer({
   const rotateModel = useRef<
     ((axis: RotationAxis, signal?: AbortSignal) => Promise<string>) | undefined
   >(undefined);
+  const measureFaces = useRef<
+    ((ids: [string, string], signal?: AbortSignal) => Promise<FaceMeasurement>) | undefined
+  >(undefined);
+  const pointAtPart = useRef<((id?: string) => string) | undefined>(undefined);
   const changePose = useRef<((jointId?: string, value?: number) => string) | undefined>(undefined);
   const updateChatHighlight = useRef<((ids?: readonly string[]) => void) | undefined>(undefined);
   const handledCommand = useRef<string | undefined>(undefined);
   const callbacks = useRef({ onSelect, onDeselect, onShareSelection, onSaveCopy, onContext });
   const [error, setError] = useState('');
+  const [emptyScene, setEmptyScene] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [colorTarget, setColorTarget] = useState<ColorTarget>();
   const [showEditor, setShowEditor] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
@@ -168,6 +181,12 @@ export default function ModelViewer({
     });
     const meshes: Drawable[] = [];
     const surfaces: T.Mesh[] = [];
+    const gltfObjects = new Map<T.Object3D, { node: number; primitive?: number }>();
+    function isVisible(object: T.Object3D) {
+      for (let current: T.Object3D | null = object; current; current = current.parent)
+        if (!current.visible) return false;
+      return true;
+    }
     const unitBox = new T.BoxGeometry(1, 1, 1);
     const edges = new T.EdgesGeometry(unitBox);
     const outline = new LineSegmentsGeometry().fromEdgesGeometry(edges);
@@ -200,6 +219,8 @@ export default function ModelViewer({
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+    let pointed: { id: string; highlight: Highlight } | undefined;
+    const localBoxes = new WeakMap<Drawable, T.Matrix4>();
     const contextHighlights = new Map<string, Highlight>();
     const selected = new Map<
       string,
@@ -221,10 +242,14 @@ export default function ModelViewer({
         if (target) contextHighlights.set(id, highlightTarget(target, true));
       }
       for (const [id, { highlight }] of selected) {
-        highlight.group.visible = !followed.has(id);
+        highlight.group.visible = !followed.has(id) && pointed?.id !== id;
         highlight.update();
       }
-      for (const highlight of contextHighlights.values()) highlight.update();
+      for (const [id, highlight] of contextHighlights) {
+        highlight.group.visible = pointed?.id !== id;
+        highlight.update();
+      }
+      pointed?.highlight.update();
       const shared = [...contextHighlights.keys()];
       if (shared.length) renderer.domElement.dataset.chatParts = shared.join(' ');
       else renderer.domElement.removeAttribute('data-chat-parts');
@@ -296,34 +321,6 @@ export default function ModelViewer({
       publishContext();
       const parts = [...selected.values()].map(({ part }) => resolvePart(part));
       const last = parts.at(-1);
-      const target = selected.size === 1 ? selected.values().next().value?.target : undefined;
-      let editable: ColorTarget | undefined;
-      if (target && canSaveHostFile(artifact)) {
-        const objectId: string = target.object.userData.viewerId;
-        const material = paintable.get(objectId)?.mesh.material;
-        if (
-          !target.face &&
-          (material instanceof T.MeshStandardMaterial || material instanceof T.MeshBasicMaterial)
-        )
-          editable = { objectId, color: '#' + material.color.getHexString() };
-        if (editStep && target.face?.kind === 'surface' && target.object instanceof T.Mesh) {
-          const index = target.face.triangles[0] * 3;
-          const group = target.object.geometry.groups.find(
-            ({ start, count }) => index >= start && index < start + count,
-          );
-          const materials = target.object.material;
-          const surface = Array.isArray(materials)
-            ? materials[group?.materialIndex ?? 0]
-            : materials;
-          if (surface instanceof T.MeshStandardMaterial)
-            editable = {
-              objectId,
-              faceIndex: target.face.index,
-              color: '#' + surface.color.getHexString(),
-            };
-        }
-      }
-      setColorTarget(editable);
       setShowEditor(false);
       setEditError('');
       if (!last) {
@@ -384,6 +381,44 @@ export default function ModelViewer({
       return { ...part, coordinates, face: { ...part.face, normal } };
     }
     if (resolvePartRef) resolvePartRef.current = resolvePart;
+    measureFaces.current = async (ids, signal) => {
+      const resolve = (id: string) => {
+        const target = targetById(id);
+        if (!target?.face || !(target.object instanceof T.Mesh) || !isVisible(target.object))
+          throw new Error('A selected face is unavailable. Select both faces again.');
+        return {
+          label: { id, objectName: partName(target.object) },
+          vertices: worldFaceVertices(target.object, target.face),
+        };
+      };
+      const first = resolve(ids[0]);
+      const second = resolve(ids[1]);
+      const gap = await measureInWorker(
+        first.vertices,
+        second.vertices,
+        signal ? AbortSignal.any([signal, abort.signal]) : abort.signal,
+      );
+      return {
+        ...gap,
+        method: 'minimum_surface_distance',
+        faces: [first.label, second.label],
+        unit: measurementUnit(artifact.format.id),
+      };
+    };
+    pointAtPart.current = (id) => {
+      const target = id ? targetById(id) : undefined;
+      if (id && (!target || !isVisible(target.object)))
+        throw new Error('That part or face is unavailable.');
+      pointed?.highlight.dispose();
+      pointed = id && target ? { id, highlight: highlightTarget(target, true) } : undefined;
+      drawHighlights();
+      publishContext();
+      const message = target
+        ? `Highlighted ${partName(target.object)}${target.face ? ' face' : ''}.`
+        : 'Highlight cleared.';
+      if (announcement.current) announcement.current.textContent = message;
+      return message;
+    };
     function highlightTarget({ object, face }: Target, shared: boolean): Highlight {
       const group = new T.Group();
       const patch = face && object instanceof T.Mesh ? faceOverlay(object, face) : undefined;
@@ -417,17 +452,21 @@ export default function ModelViewer({
         group.add(fill);
       }
       group.matrixAutoUpdate = !patch;
-      const bounds = new T.Box3();
+      let bounds: T.Matrix4 | undefined;
+      if (!patch && line) {
+        bounds = localBoxes.get(object) ?? partBounds(object);
+        localBoxes.set(object, bounds);
+      }
+      if (line && bounds) line.matrixAutoUpdate = false;
       const update = () => {
         object.updateWorldMatrix(true, false);
         if (patch) {
           group.matrix.copy(object.matrixWorld);
           group.matrixWorldNeedsUpdate = true;
         } else {
-          if (line) {
-            bounds.setFromObject(object);
-            bounds.getCenter(line.position);
-            bounds.getSize(line.scale);
+          if (line && bounds) {
+            line.matrix.multiplyMatrices(object.matrixWorld, bounds);
+            line.matrixWorldNeedsUpdate = true;
           }
           if (fill) {
             fill.matrix.copy(object.matrixWorld);
@@ -486,8 +525,8 @@ export default function ModelViewer({
     const canvas = renderer.domElement;
     const clearPointerFocus = () => canvas.removeAttribute('data-pointer-focus');
     let activePointer: number | undefined;
-    let gesture:
-      { joint: JointHandle; moved: boolean; move: (position: T.Vector2) => number } | undefined;
+    let dragged = false;
+    let gesture: { joint: JointHandle; move: (position: T.Vector2) => number } | undefined;
     let activeJointId: string | undefined;
     let hoverFrame = 0;
     let lastTap: { id: string; type: string; time: number; position: T.Vector2 } | undefined;
@@ -510,27 +549,54 @@ export default function ModelViewer({
           rect.height,
       );
       ray.setFromCamera(pointerNdc(position.x, position.y, rect), camera);
-      return ray.intersectObjects<Drawable>(faces ? surfaces : meshes, false)[0];
+      return ray
+        .intersectObjects<Drawable>(faces ? surfaces : meshes, false)
+        .find(({ object }) => isVisible(object));
     }
-    function prepareWheelZoom() {
-      orbit.zoomToCursor = surfaces.length > 0;
-    }
-    function resetWheelZoom() {
-      orbit.zoomToCursor = false;
+    const wheelRay = new T.Raycaster();
+    function scrollCamera(event: WheelEvent) {
+      if (!orbit.enabled || !orbit.enableZoom || activePointer !== undefined) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const rect = canvas.getBoundingClientRect();
+      const pixelsPerUnit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+      let travel = -event.deltaY * pixelsPerUnit * radius * 0.00104;
+      if (!travel || !rect.width || !rect.height) return;
+      wheelRay.setFromCamera(pointerNdc(event.clientX, event.clientY, rect), camera);
+      // Probe only the short distance ahead in the actual direction of travel.
+      wheelRay.far = radius * 0.12;
+      if (travel < 0) wheelRay.ray.direction.negate();
+      const hit = wheelRay
+        .intersectObjects(surfaces, false)
+        .find(({ object }) => isVisible(object));
+      if (travel < 0) wheelRay.ray.direction.negate();
+      if (hit) travel *= surfaceScrollScale(hit.distance, wheelRay.far);
+      const wasInside = surfaces.length > 0 && box.containsPoint(camera.position);
+      scrollModelCamera(camera, orbit.target, wheelRay.ray.direction, travel);
+      if (wasInside && !box.containsPoint(camera.position)) {
+        // Restore an exterior orbit distance without changing the viewing direction.
+        camera.getWorldDirection(orbit.target);
+        orbit.target.multiplyScalar(camera.position.distanceTo(center)).add(camera.position);
+      }
+      if (!orbit.update()) render();
     }
     const pointerDown = (e: PointerEvent) => {
       canvas.setAttribute('data-pointer-focus', '');
+      if (!e.isPrimary && e.pointerType === 'touch') {
+        lookOrigin = undefined;
+        dragged = true;
+      }
       if (!e.isPrimary || e.button !== 0 || activePointer !== undefined) return;
       cancelAnimationFrame(hoverFrame);
       activePointer = e.pointerId;
+      dragged = false;
       down.set(e.clientX, e.clientY);
       if (
-        e.pointerType !== 'touch' &&
         !e.shiftKey &&
         !e.ctrlKey &&
         !e.metaKey &&
         surfaces.length &&
-        camera.position.distanceTo(orbit.target) < radius * 0.25
+        box.containsPoint(camera.position)
       ) {
         lookOrigin = camera.position.clone();
       }
@@ -545,15 +611,15 @@ export default function ModelViewer({
       activeJointId = joint.id;
       gesture = {
         joint,
-        moved: false,
         move: dragJoint(joint, hit.point, down, rect, camera, radius),
       };
     };
     const pointerMove = (e: PointerEvent) => {
-      if (gesture && e.pointerId === activePointer) {
+      if (e.pointerId === activePointer) {
         const position = new T.Vector2(e.clientX, e.clientY);
-        if (!gesture.moved && down.distanceTo(position) <= dragThreshold(e)) return;
-        gesture.moved = true;
+        if (!dragged && down.distanceTo(position) <= dragThreshold(e)) return;
+        dragged = true;
+        if (!gesture) return;
         lastTap = undefined;
         canvas.style.cursor = 'grabbing';
         applyPose(gesture.joint.id, gesture.move(position));
@@ -587,17 +653,18 @@ export default function ModelViewer({
     };
     const pointerUp = (e: PointerEvent) => {
       if (e.pointerId !== activePointer || e.button !== 0) return;
-      const moved = gesture?.moved;
       finishPointer();
       const previous = lastTap;
       lastTap = undefined;
       const position = new T.Vector2(e.clientX, e.clientY);
       const touch = e.pointerType === 'touch';
-      if (moved || down.distanceTo(position) > dragThreshold(e)) return;
+      if (dragged || down.distanceTo(position) > dragThreshold(e)) return;
       const pickFace = e.altKey && surfaces.length > 0;
       const hit = pick(position, canvas.getBoundingClientRect(), pickFace);
       if (!hit) {
-        if (!e.shiftKey && selected.size) {
+        if (e.shiftKey) return;
+        if (pointed) pointAtPart.current?.();
+        if (selected.size) {
           clearSelection();
           publishSelection();
         }
@@ -615,6 +682,7 @@ export default function ModelViewer({
         lastFace = { object, face };
       }
       const id = selectionKey({ objectId: object.userData.viewerId, face });
+      if (pointed && pointed.id !== id) pointAtPart.current?.();
       choose(id, { object, face }, hit.point, e.shiftKey);
       if (!e.shiftKey && callbacks.current.onShareSelection) {
         if (
@@ -629,9 +697,7 @@ export default function ModelViewer({
         }
       }
     };
-    // Prepare before OrbitControls handles the wheel and reset before other gestures use it.
-    canvas.addEventListener('wheel', prepareWheelZoom, true);
-    canvas.addEventListener('wheel', resetWheelZoom);
+    canvas.addEventListener('wheel', scrollCamera, { capture: true, passive: false });
     canvas.addEventListener('pointerdown', pointerDown, true);
     canvas.addEventListener('blur', clearPointerFocus);
     canvas.addEventListener('pointermove', pointerMove);
@@ -658,16 +724,21 @@ export default function ModelViewer({
       }
       callbacks.current.onContext?.({
         kind: 'model',
+        ...(pointed && { highlightedPart: pointed.id }),
         joints: pose?.read(),
         ...(rotateModel.current && { canRotate: true }),
         objects: [...visible].map((object) => {
           const id: string = object.userData.viewerId;
           const part = paintable.get(id);
+          const gltfObject = gltfObjects.get(object);
           const editableSurfaces = editStep ? Reflect.get(object.userData, cadSurfaces)?.length : 0;
           return {
             id,
             name: partName(object),
+            ...(gltfObject && { ...gltfObject, visible: isVisible(object) }),
             ...(editableSurfaces && { editableSurfaces }),
+            ...(object.userData.usdPrimPath && { usdPrimPath: object.userData.usdPrimPath }),
+            ...(object.userData.rhinoObjectId && { rhinoObjectId: object.userData.rhinoObjectId }),
             ...(part && {
               color: colors.get(id) ?? '#' + part.material.color.getHexString(),
               textured: !!part.material.map && !colors.has(id),
@@ -676,31 +747,31 @@ export default function ModelViewer({
         }),
       });
     }
-    function recordPart(mesh: T.Mesh, parser: GLTFParser) {
-      const material = mesh.material;
+    function recordPart(object: Drawable, parser: GLTFParser) {
+      const mapping = parser.associations.get(object) as
+        { meshes?: number; primitives?: number } | undefined;
+      let node: number | undefined;
+      for (let parent: T.Object3D | null = object; parent; parent = parent.parent) {
+        const candidate = parser.associations.get(parent)?.nodes;
+        if (candidate === undefined) continue;
+        if (mapping?.meshes === undefined || parser.json.nodes[candidate]?.mesh === mapping.meshes)
+          node = candidate;
+        break;
+      }
+      if (node === undefined) return;
+      const primitive = mapping?.primitives;
+      gltfObjects.set(object, { node, primitive });
+      if (!(object instanceof T.Mesh) || primitive === undefined || !source) return;
+      const material = object.material;
       if (!(material instanceof T.MeshStandardMaterial || material instanceof T.MeshBasicMaterial))
         return;
       // Textured transparency and vertex alpha require preserving the original color source.
       if (
         (material.map && (material.transparent || material.alphaTest > 0)) ||
-        (material.vertexColors && mesh.geometry.getAttribute('color')?.itemSize === 4)
+        (material.vertexColors && object.geometry.getAttribute('color')?.itemSize === 4)
       )
         return;
-      const mapping = parser.associations.get(mesh) as
-        { meshes?: number; primitives?: number } | undefined;
-      if (mapping?.meshes === undefined || mapping.primitives === undefined) return;
-      for (let parent: T.Object3D | null = mesh; parent; parent = parent.parent) {
-        const node = parser.associations.get(parent)?.nodes;
-        if (node === undefined) continue;
-        if (parser.json.nodes[node]?.mesh === mapping.meshes)
-          paintable.set(mesh.userData.viewerId, {
-            node,
-            primitive: mapping.primitives,
-            mesh,
-            material,
-          });
-        break;
-      }
+      paintable.set(object.userData.viewerId, { node, primitive, mesh: object, material });
     }
     const addRoot = (object: T.Object3D, parser?: GLTFParser, authoredJoints?: Joint[]) => {
       if (abort.signal.aborted) {
@@ -709,6 +780,12 @@ export default function ModelViewer({
       }
       let vertices = 0;
       object.traverse((child) => {
+        const node = parser?.associations.get(child)?.nodes;
+        if (
+          node !== undefined &&
+          parser?.json.nodes[node]?.extensions?.KHR_node_visibility?.visible === false
+        )
+          child.visible = false;
         if (
           child instanceof T.Mesh ||
           child instanceof T.Points ||
@@ -722,7 +799,7 @@ export default function ModelViewer({
             for (const m of Array.isArray(child.material) ? child.material : [child.material])
               m.side = T.DoubleSide;
           }
-          if (parser && child instanceof T.Mesh) recordPart(child, parser);
+          if (parser) recordPart(child, parser);
         }
       });
       if (!meshes.length || meshes.length > 2000 || vertices > 6_000_000) {
@@ -804,10 +881,12 @@ export default function ModelViewer({
         captureRef.current = (objectIds = [...selected.keys()]) => {
           const original = renderer.domElement;
           if (renderer.getContext().isContextLost()) return;
-          const highlights = objectIds.flatMap((id) => {
-            const target = targetById(id);
-            return target ? [highlightTarget(target, true)] : [];
-          });
+          const highlights = objectIds
+            .filter((id) => id !== pointed?.id)
+            .flatMap((id) => {
+              const target = targetById(id);
+              return target ? [highlightTarget(target, true)] : [];
+            });
           for (const { highlight } of selected.values()) highlight.group.visible = false;
           for (const highlight of contextHighlights.values()) highlight.group.visible = false;
           try {
@@ -910,7 +989,7 @@ export default function ModelViewer({
           }
           resources.push(parsed.release);
           if (format === 'glb' || (format === 'gltf' && canSaveHostFile(artifact))) source = data;
-          addRoot(parsed.object, source ? parsed.parser : undefined);
+          addRoot(parsed.object, parsed.parser);
         } else {
           const decoder = ['step', 'iges', 'brep'].includes(format)
             ? 'cad'
@@ -943,6 +1022,7 @@ export default function ModelViewer({
               data: ArrayBuffer;
               format: string;
               parts?: Part[];
+              empty?: boolean;
               joints?: Joint[];
               error?: string;
             }>,
@@ -985,6 +1065,12 @@ export default function ModelViewer({
             worker?.terminate();
             if (abort.signal.aborted) return;
             if (event.data.error) return fail(new Error(event.data.error));
+            if (event.data.empty) {
+              publishContext();
+              setEmptyScene(true);
+              setLoading(false);
+              return;
+            }
             try {
               const group = objectFromParts(event.data.parts ?? []);
               addRoot(group, undefined, event.data.joints);
@@ -1103,11 +1189,13 @@ export default function ModelViewer({
       }
       clearSelection();
       for (const highlight of contextHighlights.values()) highlight.dispose();
+      pointed?.highlight.dispose();
+      pointAtPart.current = undefined;
+      measureFaces.current = undefined;
       contextFill.dispose();
       outline.dispose();
       selectionOutline.dispose();
-      canvas.removeEventListener('wheel', prepareWheelZoom, true);
-      canvas.removeEventListener('wheel', resetWheelZoom);
+      canvas.removeEventListener('wheel', scrollCamera, true);
       canvas.removeEventListener('pointerdown', pointerDown, true);
       canvas.removeEventListener('blur', clearPointerFocus);
       canvas.removeEventListener('pointermove', pointerMove);
@@ -1132,7 +1220,22 @@ export default function ModelViewer({
     void (async () => {
       try {
         let message;
-        if (action.kind === 'set_joint' && changePose.current)
+        if (action.kind === 'measure_faces' && measureFaces.current && command.measurementFaces) {
+          const result = await measureFaces.current(command.measurementFaces, command.signal);
+          onCommandResult?.(
+            id,
+            `Shortest distance between the two selected faces: ${Number(result.distance.toPrecision(6))} ${result.unit}.`,
+            false,
+            undefined,
+            result,
+          );
+          return;
+        }
+        if (action.kind === 'highlight_part' && pointAtPart.current)
+          message = pointAtPart.current(selectionKey(action));
+        else if (action.kind === 'clear_highlight' && pointAtPart.current)
+          message = pointAtPart.current();
+        else if (action.kind === 'set_joint' && changePose.current)
           message = changePose.current(action.jointId, action.value);
         else if (action.kind === 'set_color' && paint.current)
           message = await paint.current(
@@ -1173,51 +1276,23 @@ export default function ModelViewer({
     }
   }
 
-  const editorLabel = colorTarget ? 'Edit color' : 'Edit model';
   return (
     <div className="model-view" aria-busy={loading}>
-      <div className="model-canvas" ref={mount} hidden={!!error} />
+      <div className="model-canvas" ref={mount} hidden={!!error || emptyScene} />
       <div className="model-announcement" ref={announcement} role="status" />
-      {(colorTarget || rotateModel.current) && !loading && !error && (
-        <div className="model-color-editor">
+      {rotateModel.current && !loading && !error && (
+        <div className="model-edit-controls">
           <button
             type="button"
             className="icon-button"
-            aria-label={editorLabel}
-            title={editorLabel}
+            aria-label="Edit model"
+            title="Edit model"
             aria-expanded={showEditor}
             onClick={() => setShowEditor(!showEditor)}
           >
             <Icon name="edit" />
           </button>
-          {showEditor && colorTarget && (
-            <>
-              <input
-                type="color"
-                aria-label={colorTarget.faceIndex === undefined ? 'Part color' : 'Face color'}
-                value={colorTarget.color}
-                disabled={saving}
-                onChange={(event) =>
-                  setColorTarget({ ...colorTarget, color: event.currentTarget.value })
-                }
-              />
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => {
-                  const { objectId, faceIndex, color } = colorTarget;
-                  void saveEdit(() =>
-                    faceIndex === undefined
-                      ? paint.current?.(objectId, color, true)
-                      : paintFace.current?.(objectId, faceIndex, color),
-                  );
-                }}
-              >
-                Save
-              </button>
-            </>
-          )}
-          {showEditor && rotateModel.current && (
+          {showEditor && (
             <button
               type="button"
               disabled={saving}
@@ -1235,6 +1310,7 @@ export default function ModelViewer({
           Loading model…
         </div>
       )}
+      {emptyScene && <div className="overlay">No visible parts</div>}
       {error && (
         <div className="overlay" role="alert">
           {error}
@@ -1244,37 +1320,6 @@ export default function ModelViewer({
   );
 }
 
-async function editStepFile(
-  artifact: ViewerProps['artifact'],
-  stepPaint: StepFacePaint,
-  signal: AbortSignal,
-): Promise<ArrayBuffer> {
-  const [data, wasm] = await Promise.all([
-    readBytes(artifact, 8 * 1024 * 1024, false, signal),
-    cadDecoder(signal, 'cad'),
-  ]);
-  const worker = await embeddedParserWorker(cadWorkerUrl, signal);
-  try {
-    return await new Promise<ArrayBuffer>((resolve, reject) => {
-      const request = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-      const abort = () => reject(request.reason);
-      if (request.aborted) return abort();
-      request.addEventListener('abort', abort, { once: true });
-      worker.onmessage = ({ data }) => {
-        request.removeEventListener('abort', abort);
-        if (data.bytes instanceof ArrayBuffer) resolve(data.bytes);
-        else reject(new Error(data.error || 'Could not write STEP face color.'));
-      };
-      worker.onerror = () => {
-        request.removeEventListener('abort', abort);
-        reject(new Error('STEP face editing worker failed.'));
-      };
-      worker.postMessage({ data, wasm, format: 'step', stepPaint }, [data, wasm]);
-    });
-  } finally {
-    worker.terminate();
-  }
-}
 function dispose(root: T.Object3D) {
   root.traverse((object) => {
     const drawable = object as T.Mesh;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { canSaveHostFile, convertedMediaUrl, mediaUrl, readBytes, saveHostFile } from '../backend';
 import { Icon } from '../Icon';
-import { canRotateImage, rotateImage, rotateWebp, slowGif, svgBackground } from './image-edits';
+import { canRotateImage, rotateImage, rotateWebp, slowGif } from './image-edits';
 import { canTrimMedia, trimMedia } from './media-edits';
 import './media-edit.css';
 
@@ -16,7 +16,6 @@ export default function MediaViewer({ artifact, onShareItem, sharedItemId }: Vie
   const [trim, setTrim] = useState<{ start: number; end: number }>();
   const [imageEdit, setImageEdit] = useState<{ bytes: Uint8Array<ArrayBuffer>; url: string }>();
   const [loadedImageEdit, setLoadedImageEdit] = useState('');
-  const [background, setBackground] = useState('#ffffff');
   const [editError, setEditError] = useState('');
   const [editing, setEditing] = useState(false);
   const fallback = useRef<AbortController | null>(null);
@@ -125,7 +124,7 @@ export default function MediaViewer({ artifact, onShareItem, sharedItemId }: Vie
   };
   const format = artifact.format.id;
   const writable = canSaveHostFile(artifact);
-  const canEditImage = writable && (canRotateImage(format) || format === 'svg' || format === 'gif');
+  const canEditImage = writable && (canRotateImage(format) || format === 'gif');
   const canEditTime = writable && !converted && duration > 0 && canTrimMedia(format);
   const stageImage = () =>
     void edit(async (signal) => {
@@ -134,11 +133,9 @@ export default function MediaViewer({ artifact, onShareItem, sharedItemId }: Vie
       const bytes =
         format === 'gif'
           ? slowGif(original)
-          : format === 'svg'
-            ? svgBackground(original, background)
-            : format === 'webp'
-              ? await rotateWebp(original)
-              : rotateImage(original, format);
+          : format === 'webp'
+            ? await rotateWebp(original)
+            : rotateImage(original, format);
       signal.throwIfAborted();
       const preview = new Blob([bytes], { type: artifact.format.mime });
       setImageEdit({ bytes, url: URL.createObjectURL(preview) });
@@ -254,16 +251,6 @@ export default function MediaViewer({ artifact, onShareItem, sharedItemId }: Vie
             >
               <Icon name="plus" />
             </button>
-            {canEditImage && format === 'svg' && (
-              <input
-                type="color"
-                aria-label="Background color"
-                title="Background color"
-                value={background}
-                disabled={editing}
-                onChange={(event) => setBackground(event.target.value)}
-              />
-            )}
             {canEditImage && (
               <button
                 type="button"
@@ -271,11 +258,7 @@ export default function MediaViewer({ artifact, onShareItem, sharedItemId }: Vie
                 disabled={editing}
                 onClick={stageImage}
               >
-                {format === 'gif'
-                  ? 'Slow animation'
-                  : format === 'svg'
-                    ? 'Set background'
-                    : 'Rotate right'}
+                {format === 'gif' ? 'Slow animation' : 'Rotate right'}
               </button>
             )}
             {imageEdit && (

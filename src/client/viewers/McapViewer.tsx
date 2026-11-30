@@ -9,9 +9,7 @@ import McapMessage from './McapMessage';
 import McapVisiblePane from './McapVisiblePane';
 import PreviewPane from '../PreviewPane';
 import { updateMcapView, type McapView } from './mcap-review';
-import { renameMcapTopic, sampleMcap } from './mcap-file';
-import { canSaveHostFile, saveHostFile } from '../backend';
-import InlineRename from '../InlineRename';
+import { sampleMcap } from './mcap-file';
 
 const labelSeconds = (time: bigint) => (Number(time) / 1e9).toFixed(3);
 
@@ -197,7 +195,6 @@ export default function McapViewer({
   const tableTopics = view.channelIds
     ? info.topics.filter((topic) => view.channelIds!.includes(topic.id))
     : info.topics;
-  const editable = canSaveHostFile(artifact);
 
   const paneIds = new Set(panes.map(({ channelId }) => channelId));
   const firstCamera = panes.find(({ channelId }) =>
@@ -413,33 +410,20 @@ export default function McapViewer({
                 }}
               >
                 <td>
-                  <div className="mcap-topic-actions">
-                    <button
-                      type="button"
-                      className="topic-button"
-                      aria-pressed={paneIds.has(topic.id) || selectedTopic?.id === topic.id}
-                      aria-keyshortcuts="Shift+Enter"
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' && event.shiftKey) {
-                          event.preventDefault();
-                          shareTopic(topic);
-                        }
-                      }}
-                    >
-                      {topic.topic}
-                    </button>
-                    {editable && (
-                      <InlineRename
-                        label={`Rename ${topic.topic}`}
-                        value={topic.topic}
-                        onSave={async (name) => {
-                          const signal = AbortSignal.timeout(20_000);
-                          const bytes = await renameMcapTopic(artifact, topic.id, name, signal);
-                          await saveHostFile(artifact, bytes, signal);
-                        }}
-                      />
-                    )}
-                  </div>
+                  <button
+                    type="button"
+                    className="topic-button"
+                    aria-pressed={paneIds.has(topic.id) || selectedTopic?.id === topic.id}
+                    aria-keyshortcuts="Shift+Enter"
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && event.shiftKey) {
+                        event.preventDefault();
+                        shareTopic(topic);
+                      }
+                    }}
+                  >
+                    {topic.topic}
+                  </button>
                 </td>
                 <td title={topic.schema}>{topic.schema || '—'}</td>
                 <td>{topic.encoding}</td>

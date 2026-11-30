@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import type { RefObject } from 'react';
-import type { SelectedPart, SharedItem, ViewCommand, ViewerContext, ViewSample } from './view.js';
+import type {
+  FaceMeasurement,
+  SelectedPart,
+  SharedItem,
+  ViewCommand,
+  ViewerContext,
+  ViewSample,
+} from './view.js';
 import { mcapLayout } from './view.js';
 
 const viewerKind = z.enum([
@@ -89,7 +96,13 @@ export interface ViewerProps {
   onSaveCopy?: (save?: () => Promise<void>) => void;
   onContext?: (context: ViewerContext | null) => void;
   command?: ViewCommand & { signal?: AbortSignal };
-  onCommandResult?: (id: string, message: string, error?: boolean, samples?: ViewSample[]) => void;
+  onCommandResult?: (
+    id: string,
+    message: string,
+    error?: boolean,
+    samples?: ViewSample[],
+    measurement?: FaceMeasurement,
+  ) => void;
   captureRef?: RefObject<((objectIds?: readonly string[]) => string | undefined) | null>;
   resolvePartRef?: RefObject<((part: SelectedPart) => SelectedPart) | null>;
   clearSelectionRef?: RefObject<(() => void) | null>;

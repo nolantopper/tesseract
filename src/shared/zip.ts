@@ -226,6 +226,12 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
   return crc;
 });
 
+export function zipChecksum(bytes: Uint8Array) {
+  let crc = maxUint32;
+  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return ~crc >>> 0;
+}
+
 export function decodeZipEntry(
   packed: ArrayBuffer,
   { size, method, checksum }: Pick<ZipEntry, 'size' | 'method' | 'checksum'>,
@@ -247,8 +253,6 @@ export function decodeZipEntry(
     if (offset !== size) throw new Error('ZIP entry size does not match its directory.');
   }
   if (bytes.length !== size) throw new Error('ZIP entry size does not match its directory.');
-  let crc = maxUint32;
-  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  if (~crc >>> 0 !== checksum) throw new Error('ZIP entry checksum does not match.');
+  if (zipChecksum(bytes) !== checksum) throw new Error('ZIP entry checksum does not match.');
   return bytes.buffer;
 }

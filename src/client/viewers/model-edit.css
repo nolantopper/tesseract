@@ -1,4 +1,4 @@
-.model-color-editor {
+.model-edit-controls {
   position: absolute;
   inset-block-start: 12px;
   inset-inline-end: 12px;
@@ -12,12 +12,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
-.model-color-editor input[type='color'] {
-  width: 32px;
-  height: 32px;
-  padding: 3px;
-}
-.model-color-editor [role='alert'] {
+.model-edit-controls [role='alert'] {
   flex-basis: 100%;
   padding: 4px;
   color: var(--muted);

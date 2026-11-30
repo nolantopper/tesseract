@@ -9,9 +9,38 @@ import {
   MeshStandardMaterial,
   Group,
   Box3,
+  BoxGeometry,
+  Matrix4,
   Vector3,
 } from 'three';
 import { partsFromObject, objectFromParts } from '../src/client/viewers/model-parts.js';
+
+import { partBounds } from '../src/client/viewers/model-bounds.js';
+
+test('selection bounds hug a rotated block through nested transforms and worker round trips', () => {
+  const mesh = new Mesh(new BoxGeometry(2, 3, 4));
+  mesh.rotation.set(0.15, 0.45, -0.5);
+  mesh.position.set(4, 1, -2);
+  const parent = new Group();
+  parent.scale.set(1.5, 0.8, 2);
+  parent.add(mesh);
+  parent.updateMatrixWorld(true);
+  const expected = mesh.matrixWorld.clone().scale(new Vector3(2, 3, 4));
+  const restored = objectFromParts(partsFromObject(objectFromParts(partsFromObject(parent))));
+  const fitted = partBounds(restored.children[0] as Mesh);
+  fitted.elements.forEach((n, i) => assert.ok(Math.abs(n - expected.elements[i]) < 1e-6));
+});
+
+test('a box rotated directly in its vertex buffer still hugs every corner', () => {
+  const geometry = new BoxGeometry(2, 3, 4).rotateY(0.48).rotateZ(0.15).translate(3, -4, 2);
+  const mesh = new Mesh(geometry);
+  const toBox = new Matrix4().copy(partBounds(mesh)).invert();
+  const point = new Vector3();
+  for (let i = 0; i < geometry.attributes.position.count; i++) {
+    mesh.getVertexPosition(i, point).applyMatrix4(toBox);
+    for (const n of point.toArray()) assert.ok(Math.abs(Math.abs(n) - 0.5) < 1e-6);
+  }
+});
 
 test('linked meshes preserve transformed interleaved positions and normalized colors', () => {
   const geometry = new BufferGeometry();

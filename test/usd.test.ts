@@ -3,6 +3,8 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { zipSync } from 'fflate';
 import { Box3, Mesh, MeshPhysicalMaterial, Points, Vector3 } from 'three';
+import { editUsdPrim } from '../src/client/viewers/usd-edits.js';
+import { readUsdPackage, writeUsdPackage } from '../src/client/viewers/usdz-edits.js';
 import { parseUsd } from '../src/client/viewers/usd.js';
 import { partsFromObject } from '../src/client/viewers/model-parts.js';
 
@@ -194,4 +196,247 @@ test('USD Points remain pickable point geometry with their authored positions an
     [2, 1, 1.5],
   );
   assert.deepEqual(parsed.warnings, []);
+});
+
+test('USDA edits keep the existing transform stack and nested prim definitions', async () => {
+  const data = scene(`def Xform "scene"
+{
+# def Cube "body" { token visibility = "invisible" }
+${cube}
+    def Cube "other"
+    {
+        double size = 1
+    }
+}`);
+  const target = '/scene/body';
+  const first = await editUsdPrim(
+    data,
+    'edit.usda',
+    { primPath: target, translation: [1, 0, 0], color: '#00ff00' },
+    missing,
+  );
+  const second = await editUsdPrim(
+    first.buffer,
+    'edit.usda',
+    { primPath: target, rotationDegrees: [0, 0, 90], scale: 2 },
+    missing,
+  );
+  const text = new TextDecoder().decode(second);
+  assert.match(text, /# def Cube "body" \{ token visibility = "invisible" \}/);
+  assert.match(text, /double3 xformOp:translate = \(3, 0, 0\)/);
+  assert.match(text, /\["xformOp:transform:tesseract","xformOp:translate"\]/);
+  assert.equal(text.match(/matrix4d xformOp:transform:tesseract/g)?.length, 1);
+  const edited = await parseUsd(second.buffer, missing);
+  const body = meshes(edited.object)[0];
+  assert.equal((body.material as MeshPhysicalMaterial).color.getHexString(), '00ff00');
+  const bounds = new Box3().setFromObject(body);
+  assert.ok(bounds.getCenter(new Vector3()).distanceTo(new Vector3(0, 8, 0)) < 1e-7);
+  assert.ok(bounds.getSize(new Vector3()).distanceTo(new Vector3(4, 4, 4)) < 1e-7);
+  assert.equal(partsFromObject(edited.object)[0].usdPrimPath, target);
+
+  const hidden = await editUsdPrim(
+    second.buffer,
+    'edit.usda',
+    { primPath: target, visible: false },
+    missing,
+  );
+  assert.deepEqual(
+    meshes((await parseUsd(hidden.buffer, missing)).object).map((mesh) => mesh.name),
+    ['other'],
+  );
+  const shown = await editUsdPrim(
+    hidden.buffer,
+    'edit.usda',
+    { primPath: target, visible: true },
+    missing,
+  );
+  assert.equal(meshes((await parseUsd(shown.buffer, missing)).object).length, 2);
+});
+
+test('USDZ adds an override layer for USDC without changing the original crate or assets', async () => {
+  const crate = Uint8Array.from(
+    await readFile(new URL('./fixtures/simulation/usd-crate.usdc', import.meta.url)),
+  );
+  const texture = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const source = writeUsdPackage(
+    new Map([
+      ['layers/scene.usdc', crate.buffer],
+      ['textures/appearance.png', texture.buffer],
+    ]),
+  );
+  const sourceObject = (await parseUsd(source.buffer, missing)).object;
+  const edit = await editUsdPrim(
+    source.buffer,
+    'edit.usdz',
+    { primPath: '/World/geom/cube', translation: [4, 0, 0], color: '#ff0000' },
+    missing,
+  );
+  const entries = await readUsdPackage(edit.buffer);
+  assert.deepEqual(
+    [...entries.keys()],
+    ['__tesseract_edits.usda', 'layers/scene.usdc', 'textures/appearance.png'],
+  );
+  assert.deepEqual(entries.get('layers/scene.usdc'), crate.buffer);
+  assert.deepEqual(entries.get('textures/appearance.png'), texture.buffer);
+  const edited = (await parseUsd(edit.buffer, missing)).object;
+  const center = (mesh: Mesh) => new Box3().setFromObject(mesh).getCenter(new Vector3());
+  const originalCube = meshes(sourceObject).find((mesh) => mesh.name === 'cube')!;
+  const editedCube = meshes(edited).find((mesh) => mesh.name === 'cube')!;
+  assert.ok(Math.abs(center(editedCube).x - center(originalCube).x - 4) < 1e-7);
+  assert.equal((editedCube.material as MeshPhysicalMaterial).color.getHexString(), 'ff0000');
+});
+
+test('USDA adds and resizes a primitive, then deactivates and restores a selected group', async () => {
+  let data = scene(`def Xform "Stage"
+{
+    def Xform "Group" (
+        kind = "group"
+    )
+    {
+        ${cube}
+    }
+}`);
+  const edit = async (action: Parameters<typeof editUsdPrim>[2]) => {
+    data = (await editUsdPrim(data, 'scene.usda', action, missing)).buffer;
+    return meshes((await parseUsd(data, missing)).object).map((mesh) => mesh.name);
+  };
+  const primPath = '/Stage/Tool';
+  assert.deepEqual(
+    await edit({
+      kind: 'add_usd_part',
+      primPath,
+      shape: { type: 'Cube', dimensions: { size: 2 } },
+    }),
+    ['Tool', 'body'],
+  );
+  await edit({ primPath, dimensions: { size: 4 } });
+  const [tool] = meshes((await parseUsd(data, missing)).object);
+  assert.deepEqual(new Box3().setFromObject(tool).getSize(new Vector3()).toArray(), [4, 4, 4]);
+  assert.deepEqual(await edit({ kind: 'remove_usd_part', primPath: '/Stage/Group' }), ['Tool']);
+  assert.match(new TextDecoder().decode(data), /active = false/);
+  assert.match(new TextDecoder().decode(data), /kind = "group"/);
+  assert.deepEqual(
+    await edit({ kind: 'remove_usd_part', primPath: '/Stage/Group', restore: true }),
+    ['Tool', 'body'],
+  );
+  await assert.rejects(
+    edit({ kind: 'add_usd_part', primPath, shape: { type: 'Sphere' } }),
+    /already exists/,
+  );
+});
+
+test('USD adds triangle meshes and duplicates independently editable geometry', async () => {
+  const source = scene(cube);
+  const added = await editUsdPrim(
+    source,
+    'scene.usda',
+    {
+      kind: 'add_usd_part',
+      primPath: '/Blade',
+      shape: {
+        type: 'Mesh',
+        points: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 1, 0],
+        ],
+        triangles: [[0, 1, 2]],
+      },
+    },
+    missing,
+  );
+  const duplicated = await editUsdPrim(
+    added.buffer,
+    'scene.usda',
+    {
+      kind: 'duplicate_usd_part',
+      primPath: '/Blade',
+      name: 'Copy',
+      translation: [2, 0, 0],
+    },
+    missing,
+  );
+  const removed = await editUsdPrim(
+    duplicated.buffer,
+    'scene.usda',
+    {
+      kind: 'remove_usd_part',
+      primPath: '/Blade',
+    },
+    missing,
+  );
+  const parts = partsFromObject((await parseUsd(removed.buffer, missing)).object);
+  assert.deepEqual(
+    parts.map((part) => part.usdPrimPath),
+    ['/body', '/Copy/Blade'],
+  );
+  const copy = parts[1].attributes.position.array;
+  assert.equal(copy[0], 2);
+  assert.deepEqual([...copy.slice(0, 9)], [2, 0, 0, 3, 0, 0, 2, 1, 0]);
+});
+
+test('USDZ duplicates and removes a binary part while retaining the crate', async () => {
+  const crate = Uint8Array.from(
+    await readFile(new URL('./fixtures/simulation/usd-crate.usdc', import.meta.url)),
+  );
+  const source = writeUsdPackage(new Map([['scene.usdc', crate.buffer]]));
+  const duplicate = await editUsdPrim(
+    source.buffer,
+    'scene.usdz',
+    {
+      kind: 'duplicate_usd_part',
+      primPath: '/World/geom/cube',
+      name: 'SecondCube',
+      translation: [5, 0, 0],
+    },
+    missing,
+  );
+  const output = await editUsdPrim(
+    duplicate.buffer,
+    'scene.usdz',
+    {
+      kind: 'remove_usd_part',
+      primPath: '/World/geom/cube',
+    },
+    missing,
+  );
+  assert.deepEqual((await readUsdPackage(output.buffer)).get('scene.usdc'), crate.buffer);
+  const parts = partsFromObject((await parseUsd(output.buffer, missing)).object);
+  assert(!parts.some((part) => part.usdPrimPath === '/World/geom/cube'));
+  assert(parts.some((part) => part.usdPrimPath === '/World/geom/SecondCube/cube'));
+});
+
+test('removing the last USD part yields an intentionally empty scene', async () => {
+  const removed = await editUsdPrim(
+    scene(cube),
+    'scene.usda',
+    {
+      kind: 'remove_usd_part',
+      primPath: '/body',
+    },
+    missing,
+  );
+  const parsed = await parseUsd(removed.buffer, missing);
+  assert.equal(parsed.empty, true);
+  assert.equal(meshes(parsed.object).length, 0);
+});
+
+test('compressed USD paths support thousands of sibling prims with properties', async () => {
+  const { CrateArrayParser } = await import('../src/client/viewers/usdc-parser.js');
+  const parser = new CrateArrayParser();
+  const count = 16000;
+  const indices = Int32Array.from({ length: 1 + count * 2 }, (_, i) => i);
+  const tokens = new Int32Array(indices.length);
+  const jumps = new Int32Array(indices.length).fill(-2);
+  parser.tokens = ['', 'Box', 'size'];
+  parser.paths = [];
+  jumps[0] = -1;
+  for (let i = 1; i < indices.length; i += 2) {
+    tokens[i] = 1;
+    tokens[i + 1] = -2;
+    jumps[i] = i + 2 < indices.length ? 2 : -1;
+  }
+  parser._buildPathsFromCompressed(indices, tokens, jumps);
+  assert.equal(parser.paths.length, indices.length);
+  assert.equal(parser.paths.at(-1), '/Box.size');
 });

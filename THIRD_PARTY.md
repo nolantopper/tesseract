@@ -14,4 +14,8 @@ Additional bundled decoders include [libarchive.js](https://github.com/nika-begi
 
 [Mediabunny](https://github.com/Vanilagy/mediabunny) (MPL-2.0) packages MCAP camera frames into MP4 for playback. Its source and license are included under `node_modules/mediabunny`.
 
+Face distance queries use three-mesh-bvh 0.10.0. [MIT license](licenses/three-mesh-bvh.txt).
+
+[Manifold 3.2.1](https://github.com/elalish/manifold/tree/v3.2.1) provides the geometry worker’s Boolean operations. [Apache 2.0 license](licenses/manifold-3d.txt).
+
 The test-only binary USD fixture comes from [OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD/blob/release/pxr/usdValidation/bin/usdchecker/testenv/testUsdChecker/clean/geom.usdc), under the [Tomorrow Open Source Technology License 1.0](https://github.com/PixarAnimationStudios/OpenUSD/blob/release/LICENSE.txt). Its source metadata and license are retained in `test/fixtures/simulation`; it is excluded from the plugin ZIP.

@@ -128,11 +128,6 @@ input[type='checkbox'] {
   color: var(--text);
   white-space: normal;
 }
-.mcap-topic-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 .viewer {
   height: 100dvh;
   min-height: 240px;
@@ -146,6 +141,9 @@ input[type='checkbox'] {
   min-height: 0;
   overflow: hidden;
 }
+.preview-body {
+  height: 100%;
+}
 .preview-actions {
   position: absolute;
   right: 24px;
@@ -156,6 +154,21 @@ input[type='checkbox'] {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+}
+.draft-controls {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+.draft-controls span {
+  margin-inline-end: auto;
+  color: var(--muted);
 }
 .opening-file {
   position: absolute;

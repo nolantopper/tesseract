@@ -14,9 +14,7 @@ export type McapPlotPoint = { timestampNs: string; value: number };
 export type McapPlotSeries = { field: string; points: McapPlotPoint[] };
 
 export type McapRecordingRequest =
-  | { kind: 'sample'; query: McapSample }
-  | { kind: 'plot'; query: McapPlot }
-  | { kind: 'rename'; channelId: number; topic: string };
+  { kind: 'sample'; query: McapSample } | { kind: 'plot'; query: McapPlot };
 
 const poseSchema = 'foxglove.PoseInFrame';
 

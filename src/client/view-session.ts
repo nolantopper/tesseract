@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { Artifact, Selection } from '../shared/types';
 import type {
   ViewCommand,
+  FaceMeasurement,
   ViewIdentity,
   ViewerContext,
   ViewResult,
@@ -13,12 +14,14 @@ import type {
 import {
   maxModelParts,
   selectionKey,
+  selectedFacePair,
   sharedItem,
   validateViewAction,
   viewImage,
 } from '../shared/view';
 import { addViewToChat, clearChatContext, closeView, shareView, syncView } from './backend';
 import { registerWebMcp, type LivePanel } from './webmcp';
+import type { DraftControls } from './file-draft';
 
 type Session = {
   active: boolean;
@@ -33,7 +36,7 @@ type Session = {
   sharing?: object;
   contextVersion: number;
   sync?: () => void;
-  pendingCommand?: { id: string; complete?: (result: ViewResult) => void };
+  pendingCommand?: { id: string; measuring: boolean; complete?: (result: ViewResult) => void };
   result?: ViewResult;
   image?: string;
   captureRef: { current: ((objectIds?: readonly string[]) => string | undefined) | null };
@@ -118,6 +121,7 @@ export function useSharedView(
   artifact: Artifact | undefined,
   setMessage: (message: string) => void,
   setError: (message: string) => void,
+  edits: DraftControls,
 ) {
   const session = useMemo<Session>(
     () => ({
@@ -155,7 +159,11 @@ export function useSharedView(
   const startCommand = useCallback(
     (value: ViewCommand & { signal?: AbortSignal }, complete?: (result: ViewResult) => void) => {
       if (!session.active || session.pendingCommand) return false;
-      session.pendingCommand = { id: value.id, complete };
+      session.pendingCommand = {
+        id: value.id,
+        measuring: value.action.kind === 'measure_faces',
+        complete,
+      };
       setCommand({ session, value });
       return true;
     },
@@ -177,11 +185,15 @@ export function useSharedView(
     const lifetime = new AbortController();
     livePanel.current = {
       artifact,
+      edits,
       read: () => snapshot(artifact, session, true),
       capture: () => capture(session, true),
       change: async (action, signal, save) => {
+        let measurementFaces: ViewCommand['measurementFaces'];
         try {
           validateViewAction(session.context, action);
+          if (action.kind === 'measure_faces')
+            measurementFaces = selectedFacePair(snapshot(artifact, session, true).selected?.parts);
         } catch (error) {
           return { error: (error as Error).message };
         }
@@ -201,7 +213,7 @@ export function useSharedView(
             stopped.removeEventListener('abort', cancel);
             resolve(result.error ? { error: result.message } : result);
           };
-          if (startCommand({ id, action, save, signal: stopped }, complete)) {
+          if (startCommand({ id, action, save, measurementFaces, signal: stopped }, complete)) {
             stopped.addEventListener('abort', cancel, { once: true });
           } else {
             resolve({ error: 'A preview change is already pending.' });
@@ -213,7 +225,7 @@ export function useSharedView(
       livePanel.current = undefined;
       lifetime.abort();
     };
-  }, [artifact, session, startCommand, clearCommand]);
+  }, [artifact, session, startCommand, clearCommand, edits]);
   const isModel = artifact?.format.kind === 'model';
   const attachment = (content: ViewSnapshot) => {
     const group = content.name;
@@ -290,16 +302,23 @@ export function useSharedView(
     [session],
   );
   const onCommandResult = useCallback(
-    (id: string, message: string, error?: boolean, samples?: ViewSample[]) => {
+    (
+      id: string,
+      message: string,
+      error?: boolean,
+      samples?: ViewSample[],
+      measurement?: FaceMeasurement,
+    ) => {
       const pending = session.pendingCommand;
       if (pending?.id !== id) return;
       clearCommand(id);
-      const result = { id, message: message.slice(0, 300), error, samples };
+      const result = { id, message: message.slice(0, 300), error, samples, measurement };
       if (pending.complete) {
         pending.complete(result);
         return;
       }
       session.result = result;
+      if (pending.measuring) return;
       if (artifact?.format.kind === 'model' && session.chatAttached) session.contextRequest = {};
       if (session.active && error) setError(message);
       else if (session.active && artifact?.format.kind !== 'model') setMessage(message);

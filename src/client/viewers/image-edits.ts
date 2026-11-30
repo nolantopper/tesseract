@@ -62,6 +62,11 @@ export async function rotateWebp(data: ArrayBuffer) {
 }
 
 export function slowGif(data: ArrayBuffer) {
+  return setGifSpeed(data, 0.5);
+}
+
+export function setGifSpeed(data: ArrayBuffer, rate: number) {
+  if (!Number.isFinite(rate) || rate <= 0) throw new Error('Invalid GIF playback rate.');
   const bytes = new Uint8Array(data.slice(0));
   const view = new DataView(bytes.buffer);
   const header = new TextDecoder().decode(bytes.subarray(0, 6));
@@ -96,7 +101,7 @@ export function slowGif(data: ArrayBuffer) {
           throw new Error('Invalid GIF frame delay.');
         const delay = view.getUint16(offset + 2, true);
         // Browsers typically treat a one-centisecond or unspecified delay as 100 ms.
-        const next = Math.min(65_535, (delay < 2 ? 10 : delay) * 2);
+        const next = Math.min(65_535, Math.max(2, Math.round((delay < 2 ? 10 : delay) / rate)));
         view.setUint16(offset + 2, next, true);
         updated ||= next !== delay;
       }
@@ -110,6 +115,14 @@ export function slowGif(data: ArrayBuffer) {
 
 export function svgBackground(data: ArrayBuffer, color: string) {
   if (!/^#[0-9a-f]{6}$/i.test(color)) throw new Error('Invalid background color.');
+  const document = parseSvg(data);
+  const root = document.documentElement;
+  // Keep the source document in image mode. Never insert SVG markup into the panel DOM.
+  root.setAttribute('style', `${root.getAttribute('style') ?? ''};background-color:${color}`);
+  return new TextEncoder().encode(new XMLSerializer().serializeToString(document));
+}
+
+export function parseSvg(data: ArrayBuffer) {
   const document = new DOMParser().parseFromString(
     new TextDecoder('utf-8', { fatal: true }).decode(data),
     'image/svg+xml',
@@ -121,7 +134,5 @@ export function svgBackground(data: ArrayBuffer, color: string) {
     document.doctype
   )
     throw new Error('This SVG cannot be edited safely.');
-  // Keep the source document in image mode. Never insert SVG markup into the panel DOM.
-  root.setAttribute('style', `${root.getAttribute('style') ?? ''};background-color:${color}`);
-  return new TextEncoder().encode(new XMLSerializer().serializeToString(document));
+  return document;
 }

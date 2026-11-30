@@ -97,7 +97,14 @@ async function smokeTest(root, nodeVersion) {
     assert.equal(blocked.isError, true);
     const resource = await client.readResource({ uri: 'ui://tesseract/viewer.html' });
     assert.match(resource.contents[0].text, /<title>Tesseract<\/title>/);
-    for (const kind of ['data', 'advanced', 'structured', 'raster', 'extended-archive']) {
+    for (const kind of [
+      'data',
+      'advanced',
+      'structured',
+      'raster',
+      'extended-archive',
+      'geometry',
+    ]) {
       const parser = await client.callTool({
         name: 'artifact_parser_script',
         arguments: { kind, offset: 0 },

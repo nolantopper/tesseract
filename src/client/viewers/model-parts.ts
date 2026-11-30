@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { bakedPartBounds, partBounds } from './model-bounds';
 
 export const jointAttachment = Symbol('joint attachment');
 export const cadSurfaces = Symbol('CAD surfaces');
@@ -12,10 +13,13 @@ type Material = {
 export interface Part {
   name: string;
   points: boolean;
+  bounds?: number[];
   lines?: true;
   attributes: Record<string, { array: Float32Array; itemSize: number }>;
   index?: Uint16Array | Uint32Array;
   jointId?: string;
+  usdPrimPath?: string;
+  rhinoObjectId?: string;
   surfaces?: { first: number; last: number }[];
   materials?: Material[];
   groups?: { start: number; count: number; materialIndex?: number }[];
@@ -98,13 +102,18 @@ export function partsFromObject(root: T.Object3D): Part[] {
       );
       let joint: T.Object3D | null = object;
       while (joint && !Reflect.has(joint.userData, jointAttachment)) joint = joint.parent;
+      let usdPrim: T.Object3D | null = object;
+      while (usdPrim && !usdPrim.userData.usdPrimPath) usdPrim = usdPrim.parent;
       parts.push({
         name: (object.name || object.parent?.name || 'Part').slice(0, 200),
         points: object instanceof T.Points,
+        bounds: partBounds(object).premultiply(object.matrixWorld).toArray(),
         lines: object instanceof T.LineSegments ? true : undefined,
         attributes,
         index: geometry.index ? Uint32Array.from(geometry.index.array) : undefined,
         jointId: joint ? Reflect.get(joint.userData, jointAttachment) : undefined,
+        usdPrimPath: usdPrim?.userData.usdPrimPath,
+        rhinoObjectId: object.userData.rhinoObjectId,
         materials,
         groups: geometry.groups.map((group) => ({ ...group })),
       });
@@ -153,7 +162,10 @@ export function objectFromParts(parts: Part[]): T.Group {
         : new T.Mesh(geometry, materials.length === 1 ? materials[0] : materials);
     if (part.points || part.lines) for (const material of materials) material.dispose();
     object.name = part.name;
+    if (part.bounds) bakedPartBounds.set(object, new T.Matrix4().fromArray(part.bounds));
     if (part.jointId) Reflect.set(object.userData, jointAttachment, part.jointId);
+    if (part.usdPrimPath) object.userData.usdPrimPath = part.usdPrimPath;
+    if (part.rhinoObjectId) object.userData.rhinoObjectId = part.rhinoObjectId;
     if (part.surfaces) Reflect.set(object.userData, cadSurfaces, part.surfaces);
     group.add(object);
   }
