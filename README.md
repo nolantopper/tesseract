@@ -8,10 +8,10 @@ Preview local files beside your Codex chat. Inspect 3D scenes and CAD parts, exp
 
 ## Install in Codex Desktop
 
-You’ll need [Codex Desktop](https://developers.openai.com/codex/app), the [Codex CLI](https://developers.openai.com/codex/cli), and [Node.js 22.12 or later](https://nodejs.org/).
+Use the ZIP for your operating system and CPU. Platform-labeled packages include the Node.js runtime that [Codex Desktop](https://developers.openai.com/codex/app) uses to start Tesseract. Older ZIPs on the [Releases page](https://github.com/nolantopper/Tesseract/releases) may still require a separate Node.js installation.
 
-1. To install the version documented here, build it from this checkout with `npm ci` followed by `npm run release`. The install ZIP is written to `release/` with the built viewer and its runtime dependencies. Earlier packages are available on the [Releases page](https://github.com/nolantopper/Tesseract/releases).
-2. Unzip the package, open a terminal in the extracted `tesseract` folder, and run both commands.
+1. If you’re building the ZIP from source, use Node.js 22.12 or later. Run `npm ci` and then `npm run release`. The package for the build machine’s platform is written to `release/`.
+2. Unzip the package. To register and install it with the [Codex CLI](https://developers.openai.com/codex/cli), run these commands from the extracted `tesseract` folder. You can also install it through a [local marketplace in Codex Desktop](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually).
 
    ```sh
    codex plugin marketplace add .
@@ -104,14 +104,16 @@ USD image textures use material colors and animations use their initial pose. Ro
 Files picked or dropped into the panel are read by the viewer. For indexed inspection and agent-visible selections, explicitly grant the server a workspace folder. From the extracted package, run the commands below, then reopen Codex.
 
 ```sh
-node scripts/configure-plugin.mjs "/path/to/project"
+./runtime/node scripts/configure-plugin.mjs "/path/to/project"
 codex plugin add tesseract@tesseract-local
 ```
+
+On Windows, use `.\runtime\node.exe` and a Windows project path.
 
 Pass multiple folder paths to configure multiple roots. The default configuration grants server-side access to the included samples. A workspace preview can reopen from its original path after the Tesseract server restarts, provided the file is still available in a configured folder.
 
 ## Develop
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and how a file reaches its viewer. `npm run release` writes the install ZIP and SHA-256 checksum to `release/`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and how a file reaches its viewer. `npm run release` writes a platform-labeled install ZIP and SHA-256 checksum to `release/`.
 
 Tesseract’s source is available under the [MIT license](LICENSE). Bundled dependencies retain the licenses listed in [third-party notices](THIRD_PARTY.md).

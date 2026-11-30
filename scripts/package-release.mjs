@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { zipSync } from 'fflate';
+import { bundleNode } from './bundle-node.mjs';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'));
@@ -16,7 +17,8 @@ const { name, version } = manifest;
 const npmPackage = await readJson(join(source, 'package.json'));
 assert.equal(name, npmPackage.name);
 assert.equal(version, npmPackage.version);
-const mcp = (await readJson(join(source, 'mcp.json'))).mcpServers[name];
+const mcpConfig = await readJson(join(source, 'mcp.json'));
+const mcp = mcpConfig.mcpServers[name];
 assert.deepEqual(
   mcp.args,
   ['${PLUGIN_ROOT}/dist/server/index.js', '--root', '${PLUGIN_ROOT}/samples'],
@@ -47,13 +49,23 @@ const packageFiles = [
   'samples/simulation',
 ];
 
-async function smokeTest(root) {
+async function smokeTest(root, nodeVersion) {
   const expand = (value) => value.replaceAll('${PLUGIN_ROOT}', root);
+  const command = join(root, mcp.command);
+  const isolatedPath = join(root, 'runtime');
+  const bundled = spawnSync(command, ['--version'], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: isolatedPath },
+  });
+  if (bundled.error) throw bundled.error;
+  assert.equal(bundled.status, 0);
+  assert.equal(bundled.stdout.trim(), nodeVersion);
   const client = new Client({ name: 'tesseract-release-check', version: '1.0.0' });
   const transport = new StdioClientTransport({
-    command: mcp.command,
+    command,
     args: mcp.args.map(expand),
     cwd: expand(mcp.cwd),
+    env: { PATH: isolatedPath },
   });
   try {
     await client.connect(transport);
@@ -102,8 +114,11 @@ async function collect(directory, prefix, entries) {
     const local = join(directory, file.name);
     const entry = `${prefix}/${file.name}`;
     if (file.isDirectory()) await collect(local, entry, entries);
-    else if (file.isFile()) entries[entry] = await readFile(local);
-    else throw new Error(`Unexpected entry in release package: ${entry}`);
+    else if (file.isFile()) {
+      const data = await readFile(local);
+      entries[entry] =
+        entry === `${name}/runtime/node` ? [data, { os: 3, attrs: 0o100755 << 16 }] : data;
+    } else throw new Error(`Unexpected entry in release package: ${entry}`);
   }
 }
 
@@ -131,12 +146,15 @@ try {
   if (install.error) throw install.error;
   if (install.status !== 0) throw new Error('Could not install release dependencies.');
 
-  await smokeTest(stage);
+  const runtime = await bundleNode(stage, temporary);
+  mcp.command = './runtime/' + runtime.executable;
+  await writeFile(join(stage, 'mcp.json'), JSON.stringify(mcpConfig, null, 2) + '\n');
+  await smokeTest(stage, runtime.version);
   const entries = Object.create(null);
   await collect(stage, name, entries);
   const zip = zipSync(entries, { level: 6 });
   const release = join(source, 'release');
-  const archive = `${name}-${version}.zip`;
+  const archive = `${name}-${version}-${runtime.target}.zip`;
   await mkdir(release, { recursive: true });
   await writeFile(join(release, archive), zip);
   await writeFile(

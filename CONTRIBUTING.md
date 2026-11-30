@@ -34,4 +34,6 @@ Set `TESSERACT_FFMPEG` to an executable path if FFmpeg is outside your PATH. The
 
 ## Check the release
 
-Run `npm run release` to build a ZIP and verify its MCP server from an isolated staging directory. For file registration changes, also install that ZIP using the [desktop instructions](README.md#install-in-codex-desktop) and check that Codex opens the format in the native panel.
+Run `npm run release` on the target platform to build a ZIP for that operating system and CPU. The script downloads the pinned Node.js distribution, checks its SHA-256 digest, and packages the executable and license. The smoke test starts the staged MCP server with the bundled runtime on an isolated PATH.
+
+For file registration changes, also install that ZIP using the [desktop instructions](README.md#install-in-codex-desktop) and check that Codex opens the format in the native panel.
