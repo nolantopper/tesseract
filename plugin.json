@@ -14,8 +14,6 @@
         "longDescription": "Inspect 3D and CAD models, browse archives, play media, and explore MCAP recordings. Choose a file from your computer in the Tesseract panel.",
         "category": "Developer Tools",
         "brandColor": "#27384B",
-        "composerIcon": "./assets/icon.png",
-        "logo": "./assets/icon.png",
         "defaultPrompt": [
           "Open Tesseract so I can choose a file.",
           "Preview the bundled bearing bracket."

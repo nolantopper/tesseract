@@ -31,13 +31,11 @@ import { convertMedia, mediaInputLimit } from './media.js';
 export const RESOURCE_URI = 'ui://tesseract/viewer.html';
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const compress = promisify(gzip);
-const panelIcon = await readFile(new URL('../../assets/panel-icon.png', import.meta.url), 'base64');
 export function createMcpServer(store: ArtifactStore, embeddedFile: string) {
   const server = new McpServer({
     name: 'tesseract',
     title: 'Tesseract',
     version,
-    icons: [{ src: `data:image/png;base64,${panelIcon}`, mimeType: 'image/png', sizes: ['64x64'] }],
   });
   const views = new SharedViews();
   const result = (data: Record<string, unknown>) => ({

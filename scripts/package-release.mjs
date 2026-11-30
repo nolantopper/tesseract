@@ -70,10 +70,7 @@ async function smokeTest(root, nodeVersion) {
   try {
     await client.connect(transport);
     const { icons, ...serverInfo } = client.getServerVersion();
-    const panelIcon = await readFile(join(root, 'assets/panel-icon.png'), 'base64');
-    assert.deepEqual(icons, [
-      { src: `data:image/png;base64,${panelIcon}`, mimeType: 'image/png', sizes: ['64x64'] },
-    ]);
+    assert.equal(icons, undefined);
     assert.deepEqual(serverInfo, {
       name,
       title: manifest.extensions['com.openai'].interface.displayName,
