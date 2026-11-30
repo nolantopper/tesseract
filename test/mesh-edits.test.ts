@@ -102,7 +102,7 @@ test('PCD rotates ASCII and binary positions and normals without changing intens
   const ascii = rotateMeshSource(original, 'pcd', 'y');
   assert.equal(decode(ascii), pcdHeader('ascii') + '25 3 -1 2 2 -1 3\n');
   const header = new TextEncoder().encode(pcdHeader('binary'));
-  const source = new Uint8Array(header.length + 26);
+  const source = new Uint8Array(header.length + 26 + 32);
   source.set(header);
   const data = new DataView(source.buffer, header.length);
   data.setUint16(0, 0x80f2, true);
@@ -111,6 +111,7 @@ test('PCD rotates ASCII and binary positions and normals without changing intens
   const edited = new DataView(binary, header.length);
   assert.deepEqual(new Uint8Array(binary, 0, header.length), header);
   assert.equal(edited.getUint16(0, true), 0x80f2);
+  assert.deepEqual(new Uint8Array(binary, header.length + 26), new Uint8Array(32));
   for (const output of [arrayBuffer(new Uint8Array(ascii)), binary]) {
     const cloud = parsePcd(output);
     assert.deepEqual(Array.from(cloud.geometry.getAttribute('position').array), [3, 2, -1]);

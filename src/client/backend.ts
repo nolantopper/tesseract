@@ -109,6 +109,7 @@ export async function connect(
     { availableDisplayModes: ['inline', 'fullscreen'] },
   );
   bridge = app;
+  let pendingRestore: AbortController | undefined;
   modelContext = new ModelContext(
     (params) => app.updateModelContext(params),
     () => window.dispatchEvent(new Event('tesseract-context-removed')),
@@ -130,6 +131,7 @@ export async function connect(
       if (args && 'file' in args) onError('Tesseract couldn’t read this file from Codex.');
       return;
     }
+    pendingRestore?.abort();
     const { name, resourceUri } = input.data.file;
     hostFile = undefined;
     watchHostFile(app, resourceUri);
@@ -195,14 +197,27 @@ export async function connect(
     };
     await reloadHostFile();
   };
-  app.ontoolresult = (result) => {
+  app.ontoolresult = async (result) => {
     const data = result.structuredContent;
     const parsed = artifactResponse.safeParse(data);
     if (parsed.success) {
       cancelHostFile();
-      onArtifact(parsed.data.artifact);
+      pendingRestore?.abort();
+      const controller = new AbortController();
+      pendingRestore = controller;
+      try {
+        // Codex can replay a tool result from a previous MCP server process.
+        const artifact = await state(parsed.data.artifact, controller.signal);
+        if (!controller.signal.aborted) onArtifact(artifact);
+      } catch (error) {
+        if (!controller.signal.aborted)
+          onError(error instanceof Error ? error.message : 'Couldn’t reopen file.');
+      }
     }
-    if (pickerResponse.safeParse(data).success) onPicker();
+    if (pickerResponse.safeParse(data).success) {
+      pendingRestore?.abort();
+      onPicker();
+    }
   };
   const applyContext = (context?: McpUiHostContext) => {
     if (context?.displayMode) {
@@ -223,6 +238,7 @@ export async function connect(
   };
   app.onhostcontextchanged = applyContext;
   app.onteardown = async () => {
+    pendingRestore?.abort();
     cancelHostFile();
     window.dispatchEvent(new Event('tesseract-teardown'));
     return {};
@@ -486,8 +502,15 @@ export async function state(artifact: Artifact, signal: AbortSignal): Promise<Ar
   if (watch) watch.changed = false;
   try {
     if (!artifact.id.startsWith('local-')) {
-      const result = await tool('artifact_state', { artifactId: artifact.id }, signal);
-      return artifactResponse.parse(result).artifact;
+      const result = await tool(
+        'artifact_state',
+        { artifactId: artifact.id, path: artifact.path },
+        signal,
+      );
+      const current = artifactResponse.parse(result).artifact;
+      return artifact.initialMcapLayout && current.revision === artifact.revision
+        ? { ...current, initialMcapLayout: artifact.initialMcapLayout }
+        : current;
     }
     const active = hostFile;
     const app = bridge;

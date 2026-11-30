@@ -2,6 +2,7 @@ import { useState, type KeyboardEvent } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { canSaveHostFile, saveHostFile } from '../backend';
 import { Icon } from '../Icon';
+import Select from '../Select';
 import EditValue from './EditValue';
 import { useStructuredPreview } from './use-structured-preview';
 import type { TablePreview } from './structured';
@@ -62,7 +63,7 @@ export default function TableViewer({ artifact, onShareItem, sharedItemId }: Vie
     <div className="structured-view" onDoubleClick={(event) => event.stopPropagation()}>
       <div className="structured-controls">
         {data.table && (
-          <select
+          <Select
             aria-label="Table"
             value={data.table}
             disabled={loading}
@@ -75,7 +76,7 @@ export default function TableViewer({ artifact, onShareItem, sharedItemId }: Vie
             {data.tables.map((name) => (
               <option key={name}>{name}</option>
             ))}
-          </select>
+          </Select>
         )}
         <input
           type="search"
@@ -123,7 +124,7 @@ export default function TableViewer({ artifact, onShareItem, sharedItemId }: Vie
       {editing && editable && selectedRow && data.table && activeColumn !== undefined && (
         <div className="array-editor">
           <div className="structured-controls">
-            <select
+            <Select
               aria-label="Column"
               value={activeColumn}
               onChange={(event) => setColumn(Number(event.target.value))}
@@ -133,7 +134,7 @@ export default function TableViewer({ artifact, onShareItem, sharedItemId }: Vie
                   {data.columns[index].name}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <EditValue
             key={`${selected}:${activeColumn}`}

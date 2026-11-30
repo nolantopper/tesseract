@@ -73,7 +73,6 @@ button:hover:not(:disabled) {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
-summary:focus-visible,
 .raw-preview:focus-visible {
   outline: 2px solid var(--color-ring-primary, var(--accent));
   outline-offset: 2px;
@@ -85,8 +84,7 @@ button:disabled {
 button[aria-pressed='true'] {
   background: var(--hover);
 }
-input:not([type='range']):not([type='checkbox']),
-select {
+input:not([type='range']):not([type='checkbox']) {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -412,19 +410,6 @@ footer {
   border: 0;
   background: transparent;
 }
-.message-view details .raw-preview {
-  max-height: 45vh;
-  white-space: pre;
-}
-.mcap-view > .text-view {
-  flex-shrink: 0;
-  height: auto;
-  padding: 0;
-}
-.mcap-view .message-player .raw-preview {
-  flex-basis: auto;
-  max-height: min(240px, 45vh);
-}
 .muted {
   color: var(--muted);
 }
@@ -549,7 +534,7 @@ footer {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mcap-plot-reading .mcap-select {
+.mcap-plot-reading .select-control {
   max-width: min(230px, 65%);
 }
 .mcap-plot-reading,
@@ -688,64 +673,50 @@ td[title] {
 .selected td {
   background: var(--hover);
 }
-.disclosure {
-  width: 100%;
-  justify-content: flex-start;
-  color: var(--muted);
-  padding: 6px 0;
-}
-.disclosure .icon {
-  width: 14px;
-  height: 14px;
-  transition: transform 0.14s;
-}
-.disclosure[aria-expanded='true'] .icon {
-  transform: rotate(90deg);
-}
-details {
-  color: var(--muted);
-  font-size: 12px;
-}
-summary {
-  cursor: pointer;
-  padding: 6px 0;
-}
-details pre {
-  white-space: pre-wrap;
-}
-details > div {
-  padding: 12px;
-}
-.mcap-select {
+.select-control {
   position: relative;
-  justify-self: start;
+  display: inline-block;
   min-width: 0;
-  max-width: min(230px, 100%);
+  max-width: 100%;
 }
-.mcap-select select {
+.select-control select {
   display: block;
   appearance: none;
   field-sizing: content;
+  width: 100%;
   min-width: 0;
-  max-width: 100%;
+  padding-block: 7px;
+  padding-inline: 9px 32px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.select-control select:hover:not(:disabled),
+.select-control select:open {
+  background: var(--hover);
+}
+.select-control select:disabled {
+  cursor: default;
+}
+.mcap-plot .select-control select {
   height: 30px;
-  padding: 4px 28px 4px 9px;
+  padding-block: 4px;
   background: transparent;
   border-color: transparent;
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
   line-height: 20px;
-  text-overflow: ellipsis;
-  cursor: pointer;
 }
-.mcap-select select:hover:not(:disabled),
-.mcap-select select:open {
+.mcap-plot .select-control select:hover:not(:disabled),
+.mcap-plot .select-control select:open {
   background: var(--hover);
 }
-.mcap-select > .icon {
+.select-control > .icon {
   position: absolute;
-  right: 9px;
+  inset-inline-end: 9px;
   top: 50%;
   width: 14px;
   height: 14px;
@@ -754,14 +725,14 @@ details > div {
   pointer-events: none;
 }
 @supports (appearance: base-select) and selector(::picker(select)) {
-  .mcap-select select,
-  .mcap-select select::picker(select) {
+  .select-control select,
+  .select-control select::picker(select) {
     appearance: base-select;
   }
-  .mcap-select select::picker-icon {
+  .select-control select::picker-icon {
     display: none;
   }
-  .mcap-select select::picker(select) {
+  .select-control select::picker(select) {
     min-width: min(168px, calc(100vw - 32px));
     max-width: min(340px, calc(100vw - 32px));
     max-height: min(300px, 60vh);
@@ -773,7 +744,7 @@ details > div {
     border-radius: var(--border-radius-lg, 12px);
     box-shadow: var(--shadow-md, 0 6px 20px #0003);
   }
-  .mcap-select option {
+  .select-control option {
     display: flex;
     align-items: center;
     gap: 12px;
@@ -784,14 +755,14 @@ details > div {
     font-weight: 400;
     cursor: pointer;
   }
-  .mcap-select option:is(:hover, :focus-visible) {
+  .select-control option:is(:hover, :focus-visible) {
     background: var(--hover);
   }
-  .mcap-select option:focus-visible {
+  .select-control option:focus-visible {
     outline: 2px solid var(--color-ring-primary, var(--accent));
     outline-offset: -2px;
   }
-  .mcap-select option::checkmark {
+  .select-control option::checkmark {
     order: 1;
     margin-inline-start: auto;
   }

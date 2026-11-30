@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import DataViewer from './DataViewer';
 import { isCamera, isPlot, layoutPanes } from '../../shared/mcap-layout';
 import type { Selection, Topic, ViewerProps } from '../../shared/types';
 import { videoLimits } from '../../shared/mcap-video';
@@ -8,7 +7,6 @@ import McapPlot, { McapPlayback, useMcapPlaybackClock } from './McapPlot';
 import McapVideo from './McapVideo';
 import McapMessage from './McapMessage';
 import McapVisiblePane from './McapVisiblePane';
-import { Icon } from '../Icon';
 import PreviewPane from '../PreviewPane';
 import { updateMcapView, type McapView } from './mcap-review';
 import { renameMcapTopic, sampleMcap } from './mcap-file';
@@ -46,7 +44,6 @@ export default function McapViewer({
       ? updateMcapView(initial, { kind: 'mcap_view', layout: artifact.initialMcapLayout }, info)
       : initial;
   });
-  const [decode, setDecode] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [seekRevision, setSeekRevision] = useState(0);
   const readVideoTime = useRef<(() => bigint | undefined) | null>(null);
@@ -452,28 +449,6 @@ export default function McapViewer({
           </tbody>
         </table>
       </div>
-      {artifact.size <= videoLimits.input && !artifact.id.startsWith('local-') && (
-        <button
-          className="disclosure"
-          onClick={() => setDecode((value) => !value)}
-          aria-expanded={decode}
-        >
-          <Icon name="chevron" />
-          Decoded message preview
-        </button>
-      )}
-      {decode && <DataViewer artifact={artifact} onSelect={onSelect} onShareTime={onShareTime} />}
-      {info.metadata.length > 0 && (
-        <details>
-          <summary>Recording metadata</summary>
-          {info.metadata.map((record, i) => (
-            <div key={i}>
-              <strong>{record.name}</strong>
-              <pre>{JSON.stringify(record.values, null, 2)}</pre>
-            </div>
-          ))}
-        </details>
-      )}
     </div>
   );
 }

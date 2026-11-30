@@ -211,7 +211,7 @@ export default function DataViewer({ artifact, onSelect, onShareTime }: ViewerPr
     onShareTime?.(selection);
   };
   return (
-    <div className="text-view message-view">
+    <div className="text-view">
       <div className="message-player">
         <div className="preview-note" title={message.topic}>
           <code>{message.topic}</code>
@@ -261,12 +261,6 @@ export default function DataViewer({ artifact, onSelect, onShareTime }: ViewerPr
           </span>
         </div>
       </div>
-      <details>
-        <summary>Recording details</summary>
-        <pre className="raw-preview" tabIndex={0} aria-label="Recording details">
-          {text}
-        </pre>
-      </details>
     </div>
   );
 }

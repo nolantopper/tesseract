@@ -11,6 +11,7 @@ import type { McapPlotSeries } from '../../shared/mcap-recording';
 import type { Artifact, Topic } from '../../shared/types';
 import type { SharedItem } from '../../shared/view';
 import { Icon } from '../Icon';
+import Select from '../Select';
 import PreviewPane from '../PreviewPane';
 import { plotMcap } from './mcap-file';
 
@@ -94,18 +95,15 @@ export default function McapPlot({ artifact, topic, start, end, initialField, ..
           fieldPicker={
             series &&
             series.length > 1 && (
-              <div className="mcap-select">
-                <select
-                  aria-label="Graph field"
-                  value={selected.field}
-                  onChange={(event) => setField(event.currentTarget.value)}
-                >
-                  {series.map(({ field }) => (
-                    <option key={field}>{field}</option>
-                  ))}
-                </select>
-                <Icon name="chevron" />
-              </div>
+              <Select
+                aria-label="Graph field"
+                value={selected.field}
+                onChange={(event) => setField(event.currentTarget.value)}
+              >
+                {series.map(({ field }) => (
+                  <option key={field}>{field}</option>
+                ))}
+              </Select>
             )
           }
           topic={topic}

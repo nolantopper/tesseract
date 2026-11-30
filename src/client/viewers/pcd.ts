@@ -1,4 +1,5 @@
 import { PCDLoader } from 'three/examples/jsm/loaders/PCDLoader.js';
+import { hasPcdBinaryPayload } from './pcd-binary';
 
 // Check allocation sizes before handing untrusted headers to the loader.
 export function parsePcd(data: ArrayBuffer) {
@@ -34,7 +35,7 @@ export function parsePcd(data: ArrayBuffer) {
     throw new Error('PCD exceeds the 6 million point limit or has an invalid point count.');
   const size = points * sizes.reduce((sum, n) => sum + n, 0);
   if (size > 64 * 1024 * 1024) throw new Error('PCD decoded data exceeds 64 MiB.');
-  if (end[1] === 'binary' && data.byteLength - headerLength !== size)
+  if (end[1] === 'binary' && !hasPcdBinaryPayload(data, headerLength + size))
     throw new Error('PCD binary payload does not match its declared size.');
   if (end[1] === 'binary_compressed') {
     if (data.byteLength < headerLength + 8) throw new Error('Truncated PCD compressed payload.');

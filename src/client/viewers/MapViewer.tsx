@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { Icon } from '../Icon';
+import Select from '../Select';
 import { canSaveHostFile, readBytes, saveHostFile } from '../backend';
 import { mapFileLimit, renameMapFeature } from './map-preview';
 import EditValue from './EditValue';
@@ -241,7 +242,7 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
         </div>
       </div>
       <div className="structured-controls">
-        <select
+        <Select
           aria-label="Map feature"
           value={selected}
           onChange={(event) => setSelected(event.target.value)}
@@ -252,7 +253,7 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
               {label}
             </option>
           ))}
-        </select>
+        </Select>
         {feature?.canRename && canSaveHostFile(artifact) && editing !== feature.id && (
           <button
             type="button"
@@ -279,12 +280,6 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
             );
           }}
         />
-      )}
-      {feature && (
-        <details>
-          <summary>Properties</summary>
-          <pre className="raw-preview">{feature.details}</pre>
-        </details>
       )}
       {data.note && <div className="preview-note">{data.note}</div>}
     </div>

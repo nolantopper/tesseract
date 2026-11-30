@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { canSaveHostFile, saveHostFile } from '../backend';
 import { Icon } from '../Icon';
+import Select from '../Select';
 import EditValue from './EditValue';
 import { useStructuredPreview } from './use-structured-preview';
 import type { MachineModel, ModelItem } from './structured';
@@ -62,7 +63,7 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
     <div className="structured-view" onDoubleClick={(event) => event.stopPropagation()}>
       <div className="structured-controls">
         {data.graphs.length > 1 && (
-          <select
+          <Select
             aria-label="Graph"
             value={graph}
             onChange={(event) => {
@@ -76,10 +77,10 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
                 {name}
               </option>
             ))}
-          </select>
+          </Select>
         )}
         {groups.length > 1 && (
-          <select
+          <Select
             aria-label="Model section"
             value={group?.name}
             onChange={(event) => {
@@ -93,7 +94,7 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
                 {name} · {items.length}
               </option>
             ))}
-          </select>
+          </Select>
         )}
         <input
           type="search"

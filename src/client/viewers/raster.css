@@ -28,14 +28,11 @@
 .raster-edit-controls {
   justify-content: flex-end;
 }
-.raster-selectors select,
+.raster-selectors .select-control,
 .raster-controls input {
   flex: 1;
   min-width: 0;
 }
 .raster-controls span {
   flex-shrink: 0;
-}
-.raster-view details p {
-  margin: 4px 0 0;
 }

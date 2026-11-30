@@ -228,12 +228,13 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string) {
     server,
     'artifact_state',
     {
-      description: 'Read current state of an already opened artifact.',
-      inputSchema: idSchema,
+      description:
+        'Read current state of an opened artifact, reopening it from a workspace path if needed.',
+      inputSchema: idSchema.extend({ path: z.string().min(1).optional() }),
       annotations: readOnly,
       _meta: { ui: { visibility: ['app'] } },
     },
-    ({ artifactId }) => run(async () => ({ artifact: await store.get(artifactId) })),
+    ({ artifactId, path }) => run(async () => ({ artifact: await store.get(artifactId, path) })),
   );
   registerAppTool(
     server,

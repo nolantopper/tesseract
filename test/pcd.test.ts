@@ -38,6 +38,7 @@ test('PCD ASCII, binary, and LZF compressed preserve coordinates and RGB', () =>
   for (const [mode, payload] of [
     ['ascii', Buffer.from(rows.map((r) => r.join(' ')).join('\n') + '\n')],
     ['binary', binary],
+    ['binary', Buffer.concat([binary, Buffer.alloc(3924)])],
     ['binary_compressed', Buffer.concat([sizes, compressed])],
   ] as const) {
     const cloud = parsePcd(buffer(Buffer.concat([Buffer.from(header(mode)), payload])));
@@ -70,6 +71,13 @@ test('PCD rejects malformed headers, allocation bombs, truncated payloads and no
   sizes.writeUInt32LE(0xffffffff, 4);
   assert.throws(
     () => parsePcd(buffer(Buffer.concat([Buffer.from(header('binary_compressed')), sizes]))),
+    /declared size/,
+  );
+  assert.throws(
+    () =>
+      parsePcd(
+        buffer(Buffer.concat([Buffer.from(header('binary')), Buffer.alloc(48), Buffer.from([1])])),
+      ),
     /declared size/,
   );
 });

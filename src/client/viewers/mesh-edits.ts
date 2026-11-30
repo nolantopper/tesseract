@@ -1,3 +1,5 @@
+import { hasPcdBinaryPayload } from './pcd-binary';
+
 const axes = { x: [1, 2], y: [2, 0], z: [0, 1] } as const;
 export type RotationAxis = keyof typeof axes;
 export function isRotatableMesh(format: string): format is 'stl' | 'obj' | 'ply' | 'pcd' {
@@ -290,7 +292,11 @@ function rotateCloud(bytes: ArrayBuffer, format: 'ply' | 'pcd', a: number, b: nu
     return offset;
   });
   const endOfPoints = start + stride * points;
-  if (endOfPoints > bytes.byteLength || (!trailingFaces && endOfPoints !== bytes.byteLength))
+  if (
+    format === 'pcd'
+      ? !hasPcdBinaryPayload(bytes, endOfPoints)
+      : endOfPoints > bytes.byteLength || (!trailingFaces && endOfPoints !== bytes.byteLength)
+  )
     return cloudError(format);
   const littleEndian = encoding === 'binary_little_endian';
   const output = bytes.slice(0);

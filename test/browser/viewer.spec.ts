@@ -563,8 +563,8 @@ test('MCAP topics and timeline selection round-trip at nanosecond precision', as
       .locator(':scope > .preview-pane-title'),
   ).toHaveText('/joint_states');
   await expect(joints.getByRole('button')).toHaveAttribute('aria-pressed', 'true');
-  await frame.getByText('Recording metadata', { exact: true }).click();
-  await expect(frame.getByText(/demo-arm/)).toBeVisible();
+  await expect(frame.getByText('Recording metadata', { exact: true })).toHaveCount(0);
+  await expect(frame.getByRole('button', { name: 'Decoded message preview' })).toHaveCount(0);
   await page.screenshot({ path: 'test-results/mcap.png' });
 });
 test('images, videos, text, and fallback open in the shared interface', async ({ page }) => {
@@ -609,6 +609,32 @@ test('malformed and oversized files fail gracefully and another file still opens
   await open(page, 'telemetry.json');
   await expect(frame.locator('pre')).toContainText('base_link');
 });
+test('a replayed artifact opens with a fresh MCP server', async ({ page }) => {
+  const previous = new Client({ name: 'tesseract-previous-session', version: '1.0.0' });
+  await previous.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve('dist/server/index.js'), '--root', resolve('samples')],
+      stderr: 'pipe',
+    }),
+  );
+  const input = { path: 'bracket.glb' };
+  let result: Awaited<ReturnType<Client['callTool']>>;
+  try {
+    result = await previous.callTool({ name: 'artifact_open', arguments: input });
+    expect(result.isError).toBeFalsy();
+  } finally {
+    await previous.close();
+  }
+
+  const frame = await openEmbedded(page, { input, result });
+  await expect(frame.locator(readyModel)).toBeVisible();
+  await expect(frame.getByRole('alert')).toHaveCount(0);
+  await selectModel(frame);
+  const current = await client.callTool({ name: 'artifact_get_selection' });
+  expect(current.structuredContent?.selection).toMatchObject({ kind: 'object' });
+});
+
 test('file edits refresh without remounting unchanged models or preserving stale selections', async ({
   page,
 }) => {
@@ -1863,23 +1889,6 @@ test('LAS, compressed LAZ and VTK meshes render', async ({ page }) => {
     await expect(frame.getByRole('alert')).toHaveCount(0);
   }
 });
-test('MCAP JSON messages are decoded on demand', async ({ page }) => {
-  const frame = page.frameLocator('#app');
-  const artifact = await open(page, 'robot.mcap', true);
-  await frame.getByRole('button', { name: 'Decoded message preview' }).click();
-  await expect(frame.locator('.text-view pre').first()).toContainText('frame');
-  await frame.getByRole('button', { name: 'Play preview' }).click();
-  await expect(frame.getByRole('slider', { name: 'Message preview index' })).not.toHaveValue('0');
-  await frame.getByRole('button', { name: 'Pause preview' }).click();
-  const message = frame.getByLabel('Decoded message');
-  await message.dblclick();
-  const { timestampNs } = JSON.parse((await message.textContent())!);
-  await expect.poll(() => getSelection(artifact.id)).toMatchObject({ timestampNs });
-  const identity = await readPanelReference(page, frame);
-  expect((await getView(identity))?.snapshot).toMatchObject({ selected: { timestampNs } });
-  await frame.locator('.message-view').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: 'test-results/messages.png' });
-});
 for (const name of ['robot.mcap', 'pyramid.ply'])
   test(`native file handoff opens ${name} without loopback access`, async ({ page }) => {
     const { tools } = await client.listTools();
@@ -2976,6 +2985,7 @@ for (const [name, label] of [
     const frame = await openNativeFixture(page, resolve('test/fixtures/raster', name));
     if (name.endsWith('.tif')) await frame.getByLabel('Channel').selectOption({ label: 'Band 1' });
     await frame.getByRole('button', { name: label }).dblclick();
+    await expect(frame.getByText('Preview details', { exact: true })).toHaveCount(0);
     const context = await getVisualContext(await readPanelReference(page, frame));
     expect(context.snapshot).toMatchObject({
       name,

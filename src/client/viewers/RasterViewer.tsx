@@ -8,6 +8,7 @@ import {
   saveHostFile,
 } from '../backend';
 import { Icon } from '../Icon';
+import Select from '../Select';
 import { orientImage, rotateTiff, turnOrientation } from './image-orientation';
 import {
   labelFor,
@@ -264,7 +265,7 @@ export default function RasterViewer({
       {!failed && (groups.length > 1 || useSelector) && (
         <div className="raster-selectors">
           {groups.length > 1 && (
-            <select
+            <Select
               aria-label={isVolume ? 'Plane' : 'Page'}
               value={choice.group}
               disabled={!!draft}
@@ -278,10 +279,10 @@ export default function RasterViewer({
                   {item.label}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
           {useSelector && (
-            <select
+            <Select
               aria-label={group.unit}
               value={choice.index}
               disabled={!!draft}
@@ -294,7 +295,7 @@ export default function RasterViewer({
                   {label}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
         </div>
       )}
@@ -383,12 +384,6 @@ export default function RasterViewer({
         <p className="preview-note" role="alert">
           {editError}
         </p>
-      )}
-      {frame?.details && (
-        <details className="preview-note">
-          <summary>Preview details</summary>
-          <p>{frame.details}</p>
-        </details>
       )}
     </div>
   );

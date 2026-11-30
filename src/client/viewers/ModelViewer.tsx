@@ -151,10 +151,21 @@ export default function ModelViewer({
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = false;
     const render = () => renderer.render(scene, camera);
-    orbit.addEventListener('change', render);
     const box = new T.Box3(),
       center = new T.Vector3();
     let radius = 1;
+    let lookOrigin: T.Vector3 | undefined;
+    const lookOffset = new T.Vector3();
+    orbit.addEventListener('change', () => {
+      if (lookOrigin) {
+        // Keep the rotation from OrbitControls and cancel the camera's translation.
+        lookOffset.subVectors(lookOrigin, camera.position);
+        orbit.target.add(lookOffset);
+        camera.position.copy(lookOrigin);
+        camera.updateMatrixWorld();
+      }
+      render();
+    });
     const meshes: Drawable[] = [];
     const surfaces: T.Mesh[] = [];
     const unitBox = new T.BoxGeometry(1, 1, 1);
@@ -181,7 +192,7 @@ export default function ModelViewer({
     };
     const contextFill = new T.MeshBasicMaterial({
       transparent: true,
-      opacity: 0.18,
+      opacity: 0.35,
       depthWrite: false,
       side: T.DoubleSide,
       toneMapped: false,
@@ -262,6 +273,7 @@ export default function ModelViewer({
     const observer = new ResizeObserver(resize);
     observer.observe(host);
     function fit() {
+      lookOrigin = undefined;
       const direction = camera.position.clone().sub(orbit.target).normalize();
       const distance =
         radius / Math.sin(T.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect);
@@ -481,6 +493,12 @@ export default function ModelViewer({
     let lastTap: { id: string; type: string; time: number; position: T.Vector2 } | undefined;
     let lastFace: { object: T.Mesh; face: FacePatch } | undefined;
     const dragThreshold = (e: PointerEvent) => (e.pointerType === 'touch' ? 10 : 4);
+    function pointerNdc(x: number, y: number, rect: DOMRect) {
+      return new T.Vector2(
+        ((x - rect.left) / rect.width) * 2 - 1,
+        (-(y - rect.top) / rect.height) * 2 + 1,
+      );
+    }
     function pick(position: T.Vector2, rect: DOMRect, faces = false) {
       const ray = new T.Raycaster();
       ray.params.Points.threshold = radius * 0.02;
@@ -491,14 +509,14 @@ export default function ModelViewer({
           Math.tan(T.MathUtils.degToRad(camera.fov / 2))) /
           rect.height,
       );
-      ray.setFromCamera(
-        new T.Vector2(
-          ((position.x - rect.left) / rect.width) * 2 - 1,
-          (-(position.y - rect.top) / rect.height) * 2 + 1,
-        ),
-        camera,
-      );
+      ray.setFromCamera(pointerNdc(position.x, position.y, rect), camera);
       return ray.intersectObjects<Drawable>(faces ? surfaces : meshes, false)[0];
+    }
+    function prepareWheelZoom() {
+      orbit.zoomToCursor = surfaces.length > 0;
+    }
+    function resetWheelZoom() {
+      orbit.zoomToCursor = false;
     }
     const pointerDown = (e: PointerEvent) => {
       canvas.setAttribute('data-pointer-focus', '');
@@ -506,11 +524,22 @@ export default function ModelViewer({
       cancelAnimationFrame(hoverFrame);
       activePointer = e.pointerId;
       down.set(e.clientX, e.clientY);
+      if (
+        e.pointerType !== 'touch' &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        surfaces.length &&
+        camera.position.distanceTo(orbit.target) < radius * 0.25
+      ) {
+        lookOrigin = camera.position.clone();
+      }
       if (!pose || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
       const rect = canvas.getBoundingClientRect();
       const hit = pick(down, rect);
       const joint = hit && pose.jointAt(hit.object);
       if (!joint) return;
+      lookOrigin = undefined;
       orbit.enabled = false;
       canvas.setPointerCapture(e.pointerId);
       activeJointId = joint.id;
@@ -544,6 +573,7 @@ export default function ModelViewer({
     function finishPointer() {
       const id = activePointer;
       activePointer = undefined;
+      lookOrigin = undefined;
       if (!gesture) return;
       gesture = undefined;
       orbit.enabled = true;
@@ -599,6 +629,9 @@ export default function ModelViewer({
         }
       }
     };
+    // Prepare before OrbitControls handles the wheel and reset before other gestures use it.
+    canvas.addEventListener('wheel', prepareWheelZoom, true);
+    canvas.addEventListener('wheel', resetWheelZoom);
     canvas.addEventListener('pointerdown', pointerDown, true);
     canvas.addEventListener('blur', clearPointerFocus);
     canvas.addEventListener('pointermove', pointerMove);
@@ -1073,6 +1106,8 @@ export default function ModelViewer({
       contextFill.dispose();
       outline.dispose();
       selectionOutline.dispose();
+      canvas.removeEventListener('wheel', prepareWheelZoom, true);
+      canvas.removeEventListener('wheel', resetWheelZoom);
       canvas.removeEventListener('pointerdown', pointerDown, true);
       canvas.removeEventListener('blur', clearPointerFocus);
       canvas.removeEventListener('pointermove', pointerMove);

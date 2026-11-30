@@ -79,10 +79,10 @@ export class ArtifactStore {
       await file.handle.close();
     }
   }
-  async get(id: string) {
-    const a = this.artifacts.get(id);
-    if (!a) throw new Error('Artifact is no longer registered. Open it again.');
-    return this.inspect(a.path);
+  async get(id: string, reopenPath?: string) {
+    const path = this.artifacts.get(id)?.path ?? reopenPath;
+    if (!path) throw new Error('Artifact is no longer registered. Open it again.');
+    return this.inspect(path);
   }
   async read(id: string, offset: number, length: number, revision: string) {
     const a = await this.get(id);

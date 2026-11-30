@@ -15,9 +15,6 @@
 .structured-controls {
   flex-wrap: wrap;
 }
-.structured-controls select {
-  max-width: 100%;
-}
 .structured-controls input {
   min-width: 100px;
   flex: 1;
@@ -121,10 +118,6 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
-}
-.map-view details {
-  max-height: 34%;
-  overflow: auto;
 }
 .structured-detail {
   display: grid;

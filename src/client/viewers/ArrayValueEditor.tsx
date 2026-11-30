@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Icon } from '../Icon';
+import Select from '../Select';
 import EditValue from './EditValue';
 
 export interface EditableArray {
@@ -38,7 +39,7 @@ export default function ArrayValueEditor({
     <div className="array-editor">
       <div className="structured-controls">
         {array.name && (
-          <select
+          <Select
             aria-label="Array"
             value={array.name}
             onChange={(event) => {
@@ -49,7 +50,7 @@ export default function ArrayValueEditor({
             {arrays.map(({ name }) => (
               <option key={name}>{name}</option>
             ))}
-          </select>
+          </Select>
         )}
         <label>
           Element{' '}
