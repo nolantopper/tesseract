@@ -70,11 +70,11 @@ async function smokeTest(root, nodeVersion) {
   try {
     await client.connect(transport);
     const { icons, ...serverInfo } = client.getServerVersion();
-    const panelIcon = await readFile(join(root, 'assets/panel-icon.png'), 'base64');
-    const lightPanelIcon = await readFile(join(root, 'assets/panel-icon-light.png'), 'base64');
+    const whiteIcon = await readFile(join(root, 'assets/panel-icon.png'), 'base64');
+    const darkIcon = await readFile(join(root, 'assets/panel-icon-light.png'), 'base64');
     assert.deepEqual(icons, [
-      { src: `data:image/png;base64,${panelIcon}`, mimeType: 'image/png', sizes: ['64x64'] },
-      { src: `data:image/png;base64,${lightPanelIcon}`, mimeType: 'image/png', sizes: ['64x64'], theme: 'light' },
+      { src: `data:image/png;base64,${darkIcon}`, mimeType: 'image/png', sizes: ['64x64'], theme: 'dark' },
+      { src: `data:image/png;base64,${whiteIcon}`, mimeType: 'image/png', sizes: ['64x64'], theme: 'light' },
     ]);
     assert.deepEqual(serverInfo, {
       name,

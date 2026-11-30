@@ -31,7 +31,7 @@ import { convertMedia, mediaInputLimit } from './media.js';
 export const RESOURCE_URI = 'ui://tesseract/viewer.html';
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const compress = promisify(gzip);
-const panelIcons = await Promise.all(
+const [whiteIcon, darkIcon] = await Promise.all(
   ['panel-icon.png', 'panel-icon-light.png'].map(async (file) =>
     `data:image/png;base64,${await readFile(new URL(`../../assets/${file}`, import.meta.url), 'base64')}`,
   ),
@@ -42,8 +42,8 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string) {
     title: 'Tesseract',
     version,
     icons: [
-      { src: panelIcons[0], mimeType: 'image/png', sizes: ['64x64'] },
-      { src: panelIcons[1], mimeType: 'image/png', sizes: ['64x64'], theme: 'light' },
+      { src: darkIcon, mimeType: 'image/png', sizes: ['64x64'], theme: 'dark' },
+      { src: whiteIcon, mimeType: 'image/png', sizes: ['64x64'], theme: 'light' },
     ],
   });
   const views = new SharedViews();
