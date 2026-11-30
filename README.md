@@ -2,7 +2,7 @@
 
 # Tesseract
 
-Preview local files beside your Codex chat. Inspect 3D scenes and CAD parts, explore robotics recordings, and browse archives, maps, media, and scientific data. Share a selected part, row, or timestamp with Codex.
+Preview local files beside your Codex chat. Inspect 3D scenes and CAD parts, explore robotics recordings, and browse archives, maps, media, and scientific data. Share a selected part, row, or timestamp with Codex, and ask it to preview and save edits to supported files.
 
 ![Tesseract’s 3D viewer showing a bench vise with its fixed jaw highlighted](assets/preview.png)
 
@@ -19,6 +19,8 @@ Use the ZIP for your operating system and CPU. Platform-labeled packages include
    ```
 
 3. Reopen Codex and start a local chat.
+
+To update a local installation, extract the new package into the registered marketplace folder and run `codex plugin add tesseract@tesseract-local` again. Reopen Codex and the file tab to load the updated viewer.
 
 ## Open a file
 
@@ -49,7 +51,7 @@ In a Codex file tab with agent tools enabled, select the part or item you want t
 
 - **GLB and glTF scenes.** Move, rotate, scale, rename, duplicate, hide, or change the material of selected nodes. Codex can stage several scene operations as one edit. Plain closed GLB triangle meshes also support a cylindrical cut.
 - **USD scenes.** Add geometric primitives or triangle meshes, duplicate a part or group as static geometry, or remove and restore parts. Select a prim to move, rotate, scale, resize, hide, or recolor it. Resize applies to supported primitives and display color applies to unbound geometry. Edits to a USDZ with a binary root retain the original layer and bundled assets.
-- **Other formats.** Codex can stage the format-aware edits listed below, subject to the encoding and size limits of each editor.
+- **MCAP recordings.** Open the recording in a writable Codex file tab and ask “Rename the MCAP topic `/joint_states` to `/arm/joint_states` and show me the draft.” Review the new name in the topic table, then choose **Save** to update the recording.
 - **External edits.** Codex can preview a same-format replacement created by another tool in a configured workspace folder. This works for files whose formats have no built-in editor. Stage the replacement in the original file’s tab and review it there before saving.
 
 | Files                                                       | In-place edit                                                                                                                                                                                                                        |
