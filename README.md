@@ -2,38 +2,42 @@
 
 # Tesseract
 
-Preview local 3D models, archives, media, and robotics recordings beside your Codex chat. Orbit a model, browse a ZIP, or share a frame from an MCAP recording.
+Preview local files beside your Codex chat. Inspect 3D scenes and CAD parts, explore robotics recordings, and browse archives, maps, media, and scientific data. Share a selected part, row, or timestamp with Codex.
 
-![Tesseract previewing a bearing bracket](assets/preview.png)
+![Tesseract’s 3D viewer showing a bench vise with its fixed jaw highlighted](assets/preview.png)
 
 ## Install in Codex Desktop
 
-You’ll need [Codex Desktop](https://developers.openai.com/codex/app), the [Codex CLI](https://developers.openai.com/codex/cli), and [Node.js 22 or later](https://nodejs.org/).
+You’ll need [Codex Desktop](https://developers.openai.com/codex/app), the [Codex CLI](https://developers.openai.com/codex/cli), and [Node.js 22.12 or later](https://nodejs.org/).
 
-1. Unzip the Tesseract release and open a terminal in the extracted `tesseract` folder.
-2. Run both commands. The ZIP already contains the built app and its runtime dependencies.
+1. To install the version documented here, build it from this checkout with `npm ci` followed by `npm run release`. The install ZIP is written to `release/` with the built viewer and its runtime dependencies. Earlier packages are available on the [Releases page](https://github.com/nolantopper/Tesseract/releases).
+2. Unzip the package, open a terminal in the extracted `tesseract` folder, and run both commands.
 
    ```sh
    codex plugin marketplace add .
    codex plugin add tesseract@tesseract-local
    ```
 
-3. Reopen Codex and start a local chat. Ask **“Open Tesseract so I can choose a file.”** Select **Open file** or drop a file onto the panel. Try the included `samples/bracket.glb` for a first preview.
+3. Reopen Codex and start a local chat.
 
-You can also open a supported workspace file from Codex and select **Open with Tesseract** if prompted. Formats such as MP4, PNG, PDF, and source code can use Codex’s built-in viewers.
+## Open a file
+
+- **Use the picker.** Ask “Open Tesseract,” then select **Open file** or drop a file onto the panel.
+- **Open from Codex.** Select a workspace file and choose **Open with Tesseract** when Codex offers it. Use the Tesseract picker if the file opens in a built-in viewer.
+- **Ask for a file by name.** Try “Open `bench-vise.glb` in Tesseract.” Codex can open files in [Tesseract’s configured folders](#workspace-access), including the bundled samples.
 
 ## Work on a file with Codex
 
-Double-click a model part or other preview to share it with chat, then ask about it. Double-click a recording frame, timeline, or decoded message to include its exact timestamp. If the host can’t attach the preview, use **Copy reference** and paste it into the chat.
+Double-click a part, row, map feature, or supported preview to share it with Codex. For recordings, double-click a frame, graph point, or message in a topic pane to share its timestamp. If the host offers **Copy reference**, you can paste that reference into chat.
 
-Double-click or double-tap parts to add them to chat. Each addition accumulates in the shared selection. Double-click a shared part again to remove it. Shift-click to select a group, then double-click a selected part to add the whole group. Removing the context with × in Codex clears its highlights. Shared models refresh their highlighted preview image when parts are added, removed, or recolored. Codex can use the image and object IDs to work with unnamed parts.
+- **3D models.** Drag to orbit, right-drag to pan, and scroll toward the cursor on mesh models. At close range, left-drag turns the camera in place. Use **Home** to fit the model again. Point clouds use the Codex accent color and stay 3 px wide as you zoom.
+- **Shared parts.** In `bench-vise.glb`, Shift-click to build a selection, then double-click a selected part to share the group. Shared parts get a translucent highlight. Double-click a shared part again or remove its context in Codex to clear the highlight.
+- **MCAP recordings.** Open `robot.mcap` and choose a topic to see a graph or sampled messages. On supported recordings, Codex can arrange camera, graph, and message panes with a shared playhead.
+- **ZIPs and folders.** Use the breadcrumbs or arrow keys to navigate. Search ZIP entries by path and preview them without extracting the archive.
+- **Simulation scenes.** Open `simulation` to browse the bundled USD workcell, URDF robot, SDF world, and MuJoCo XML. Open the containing workspace folder or ZIP when a scene uses linked files.
+- **Fullscreen.** Use the expand icon or press **F** in panels that support resizing. Press **Escape** to return.
 
-- **GLB.** Open `samples/bench-vise.glb` to try selecting several named parts. Shift-click to add or remove a part. Double-click or double-tap a selected part to share the group with chat. Shared parts have a translucent fill. Single clicks, background clicks, and Escape change the selection in the viewer.
-- **MCAP.** Pick a camera or graph from the topic table. Ask Codex to show every topic or arrange a custom set of cameras, graphs, and messages on one playhead. Graphs support numeric JSON and Foxglove pose topics in indexed recordings. Double-click a frame, point, or message to share its exact timestamp.
-- **ZIP and folders.** Navigate with breadcrumbs or the arrow keys. Search ZIPs across paths and preview a single entry without extracting the archive. Select and share models inside archives in the same way as standalone models.
-- **Point clouds.** Points use the Codex accent color and stay 3 px wide as you zoom.
-- **Fullscreen.** Where the host supports resizing, use the expand icon or press **F**, then the collapse icon or **Escape** to return. Codex native file panels currently stay in the sidebar and do not expose this control.
-- **Simulation assets.** Open `samples/simulation` for USD workcells, URDF robots, SDF worlds, and MuJoCo scenes. Orbit, pan, zoom, and double-click named parts to share their visual context. Open the containing workspace folder or ZIP to resolve linked meshes, layers, and buffers.
+![Tesseract’s MCAP viewer showing two synchronized graphs above the topic table](assets/mcap-preview.png)
 
 ## Edit the open file
 
@@ -69,7 +73,7 @@ The other formats below are currently preview-only in Tesseract. Codex’s nativ
 | 3MF, AMF, FBX, 3DS, 3DM, BREP, DXF, IFC                                  | Static 3D geometry and DXF layers with orbit, selection, and visual chat context                |
 | ZIP, TAR, GZ/GZIP/TGZ, NPZ, APK, CBZ, EAR, EPUB, IPA, JAR, KMZ, WAR, WHL | Browse entries and preview their contents                                                       |
 | 7z, RAR, XZ, BZ2, ZST, ISO, CAB                                          | Browse archive entries and preview compressed files                                             |
-| MCAP, ROS1 BAG                                                           | Recording metadata, sampled messages, and supported MCAP camera playback                        |
+| MCAP, ROS1 BAG                                                           | MCAP topic panes for cameras, graphs, and sampled messages. ROS1 BAG message playback.          |
 | NPY, H5/HDF5, NC/NetCDF, E57                                             | Array data, dataset metadata, and E57 scan headers                                              |
 | Parquet, SQLite                                                          | Table browsing, page filters, and shareable rows                                                |
 | GeoJSON, KML, Shapefile                                                  | Offline feature maps and selectable attributes                                                  |
@@ -83,7 +87,7 @@ The other formats below are currently preview-only in Tesseract. Codex’s nativ
 
 Most decoded previews cap input at 64 MiB. ZIPs and NPZs list up to 2,000 entries by reading the index, then load up to 64 MiB for the selected entry. Other archives cap the full expanded preview and omit links and special files. Model dependencies are limited to 64 files and 64 MiB total, read only from configured workspace roots or the opened archive. Standalone picker files need embedded assets. Large indexed MCAPs read a bounded camera window. Use **Open file** or drag and drop for a large file outside the configured workspace roots if the Codex file handoff reaches its size limit. E57 shows metadata, and the VTK viewer supports legacy POLYDATA and a subset of ASCII XML meshes.
 
-For codecs the host cannot play, a local FFmpeg installation can convert the first 20 seconds from files up to 4 MiB. Set the MCP server's \`TESSERACT_FFMPEG\` environment variable to the absolute path if FFmpeg is outside its PATH. The output is a temporary preview. Video conversion uses H.264 and AAC, and audio conversion uses Opus.
+For codecs the host cannot play, a local FFmpeg installation can convert the first 20 seconds from files up to 4 MiB. Set the MCP server's `TESSERACT_FFMPEG` environment variable to the absolute path if FFmpeg is outside its PATH. The output is a temporary preview. Video conversion uses H.264 and AAC, and audio conversion uses Opus.
 
 The CAD importers show static geometry with supported materials. Rhino surfaces need stored render meshes. DXF previews cover common ASCII drawing entities grouped by layer. 3MF supports single-model packages. The Photoshop viewer displays stored composites and layer bitmaps. DICOM previews uncompressed frames and shares frame descriptions with chat. ONNX and TFLite expose operator connections in the inspection table, and Safetensors and GGUF expose metadata without loading tensor weights. Shapefile companions and detached NRRD data resolve within the containing folder or archive.
 
@@ -104,7 +108,7 @@ node scripts/configure-plugin.mjs "/path/to/project"
 codex plugin add tesseract@tesseract-local
 ```
 
-Repeat the path argument to add more roots. The bundled configuration grants server-side access to the included samples. Double-click to share the open preview with Codex, including files opened from the picker. Tesseract runs in the Codex side panel and communicates with its MCP server over standard input and output. Archive previews run in memory.
+Pass multiple folder paths to configure multiple roots. The default configuration grants server-side access to the included samples. A workspace preview can reopen from its original path after the Tesseract server restarts, provided the file is still available in a configured folder.
 
 ## Develop
 
