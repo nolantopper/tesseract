@@ -1,9 +1,4 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/panel-icon.png">
-  <img src="assets/panel-icon-light.png" alt="Tesseract logo" width="64" height="64" align="right">
-</picture>
-
-# Tesseract
+# Tesseract <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme-logo-dark.png"><img src="assets/readme-logo.png" align="right" width="32" height="40" alt=""></picture>
 
 Preview local files beside your Codex chat. Inspect 3D scenes and CAD parts, explore robotics recordings, and browse archives, maps, media, and scientific data. Share a selected part, row, or timestamp with Codex, and ask it to preview and save edits to supported files.
 
