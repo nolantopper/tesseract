@@ -6,23 +6,26 @@ Preview local files beside your Codex chat. Inspect 3D scenes and CAD parts, exp
 
 ## Install in Codex Desktop
 
-Use the ZIP for your operating system and CPU. Platform-labeled packages include the Node.js runtime that [Codex Desktop](https://developers.openai.com/codex/app) uses to start Tesseract. Older ZIPs on the [Releases page](https://github.com/nolantopper/Tesseract/releases) may still require a separate Node.js installation.
+**[Download Tesseract for Mac (Apple silicon)](https://github.com/nolantopper/tesseract/releases/download/v0.7.28/tesseract-0.7.28-darwin-arm64.zip).** The ZIP includes Node.js. [Latest release](https://github.com/nolantopper/Tesseract/releases/latest)
 
-1. If you’re building the ZIP from source, use Node.js 22.12 or later. Run `npm ci` and then `npm run release`. The package for the build machine’s platform is written to `release/`.
-2. Unzip the package. To register and install it with the [Codex CLI](https://developers.openai.com/codex/cli), run these commands from the extracted `tesseract` folder. You can also install it through a [local marketplace in Codex Desktop](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually).
+1. Unzip the download and keep the extracted `tesseract` folder for updates.
+2. With the Codex CLI installed, paste this into Terminal. Adjust the first line if you unzipped the folder somewhere other than Downloads. [Codex CLI setup](https://developers.openai.com/codex/cli)
 
    ```sh
-   codex plugin marketplace add .
-   codex plugin add tesseract@tesseract-local
+   cd ~/Downloads/tesseract &&
+     codex plugin marketplace add . &&
+     codex plugin add tesseract@tesseract-local
    ```
 
-3. Reopen Codex and start a local chat.
+3. Reopen Codex, start a local chat, and ask “Open `bench-vise.glb` in Tesseract.”
 
-To update a local installation, extract the new package into the registered marketplace folder and run `codex plugin add tesseract@tesseract-local` again. Reopen Codex and the file tab to load the updated viewer.
+For another platform, [build an install ZIP from source](#develop).
+
+To update, unzip the new download and replace the old `tesseract` folder at the same path. If you set up custom workspace folders, repeat the [workspace access steps](#workspace-access). Otherwise, run `codex plugin add tesseract@tesseract-local` again and reopen Codex. Reopen any Tesseract file tabs to load the updated viewer.
 
 ## Open a file
 
-- **Use the picker.** Ask “Open Tesseract,” then select **Open file** or drop a file onto the panel.
+- **Use the picker.** Ask “Open Tesseract,” then select **Open file** or drop a file onto the panel. You can pick files from any folder.
 - **Open from Codex.** Select a workspace file and choose **Open with Tesseract** when Codex offers it. Use the Tesseract picker if the file opens in a built-in viewer.
 - **Ask for a file by name.** Try “Open `bench-vise.glb` in Tesseract.” Codex can open files in [Tesseract’s configured folders](#workspace-access), including the bundled samples.
 
@@ -133,7 +136,7 @@ USD image textures use material colors and animations use their initial pose. Ro
 
 ## Workspace access
 
-Files picked or dropped into the panel are read by the viewer. For indexed inspection and agent-visible selections, explicitly grant the server a workspace folder. From the extracted package, run the commands below, then reopen Codex.
+To let Codex browse a project folder, open files by path, and inspect selections, give Tesseract access to the folder. From the extracted `tesseract` folder, run the commands below, then reopen Codex.
 
 ```sh
 ./runtime/node scripts/configure-plugin.mjs "/path/to/project"
@@ -142,10 +145,12 @@ codex plugin add tesseract@tesseract-local
 
 On Windows, use `.\runtime\node.exe` and a Windows project path.
 
-Pass multiple folder paths to configure multiple roots. The default configuration grants server-side access to the included samples. A workspace preview can reopen from its original path after the Tesseract server restarts, provided the file is still available in a configured folder.
+Pass multiple folder paths to give Tesseract access to more than one folder. The bundled samples are available by default. A workspace preview can reopen from its original path after Tesseract restarts, provided the file is still in a configured folder.
 
 ## Develop
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and how a file reaches its viewer. `npm run release` writes a platform-labeled install ZIP and SHA-256 checksum to `release/`.
+To build an install ZIP for your platform, use Node.js 22.12 or later and run `npm ci` followed by `npm run release` from a source checkout. The ZIP and its SHA-256 checksum are written to `release/`. Unzip it and run the two `codex` commands from the [installation steps](#install-in-codex-desktop) in the extracted `tesseract` folder.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and how a file reaches its viewer.
 
 Tesseract’s source is available under the [MIT license](LICENSE). Bundled dependencies retain the licenses listed in [third-party notices](THIRD_PARTY.md).
