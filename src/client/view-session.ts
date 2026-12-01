@@ -195,7 +195,7 @@ export function useSharedView(
       showingXmlSource,
       read: () => snapshot(artifact, session, true),
       capture: () => capture(session, true),
-      change: async (action, signal, save) => {
+      change: async (action, signal) => {
         let measurementFaces: ViewCommand['measurementFaces'];
         try {
           validateViewAction(session.context, action, session.container);
@@ -220,7 +220,7 @@ export function useSharedView(
             stopped.removeEventListener('abort', cancel);
             resolve(result.error ? { error: result.message } : result);
           };
-          if (startCommand({ id, action, save, measurementFaces, signal: stopped }, complete)) {
+          if (startCommand({ id, action, measurementFaces, signal: stopped }, complete)) {
             stopped.addEventListener('abort', cancel, { once: true });
           } else {
             resolve({ error: 'A preview change is already pending.' });

@@ -9,6 +9,7 @@ import {
   type FileEditAction,
 } from './file-edit-actions';
 import { hostPreviewLimit } from './host-file';
+import { textLimit } from './text-source';
 
 const name = z.string().min(1).max(4096);
 const index = z.number().int().nonnegative();
@@ -43,6 +44,23 @@ export const fastEditAction = z.union([
     scale: z.number().min(1e-6).max(1e6).optional().describe('Relative uniform scale factor.'),
   }),
   z.strictObject({ kind: z.literal('rename'), target: target.optional(), name }),
+  z.strictObject({
+    kind: z.literal('set_color'),
+    target: target.optional(),
+    faceIndex: index.optional().describe('Zero-based source face index where supported.'),
+    color: z.string().regex(/^#[\da-f]{6}$/i),
+  }),
+  z.strictObject({
+    kind: z.literal('replace_text'),
+    text: z.string().max(textLimit),
+    find: z
+      .string()
+      .min(1)
+      .max(textLimit)
+      .optional()
+      .describe('Exact match. Omit to replace all file text.'),
+    all: z.boolean().optional().describe('Replace every exact match.'),
+  }),
   z.strictObject({
     kind: z.literal('set_value'),
     dataset: name.optional().describe('Dataset or array path. NPZ paths include .npy.'),
@@ -117,6 +135,8 @@ const writers = {
     'set_iso_label',
     'set_media_title',
   ],
+  set_color: ['recolor_step_part', 'edit_usd_prim'],
+  replace_text: ['replace_text', 'replace_compressed_text'],
   set_value: [
     'set_array_value',
     'set_npz_value',
@@ -134,11 +154,12 @@ function gltfFormat(artifact: Artifact) {
 }
 
 function availableWriters(artifact: Artifact, context?: ViewerContext | null) {
-  return fileEditActions(artifact, context).filter(
-    (writer) =>
-      writer !== 'rename_compressed_tar_entry' ||
-      /\.(?:t(?:xz|bz|bz2|zst)|tar\.(?:xz|bz2?|bzip2|zst|zstd))$/i.test(artifact.name),
-  );
+  const tar = /\.(?:t(?:xz|bz|bz2|zst)|tar\.(?:xz|bz2?|bzip2|zst|zstd))$/i.test(artifact.name);
+  return fileEditActions(artifact, context).filter((writer) => {
+    if (writer === 'rename_compressed_tar_entry') return tar;
+    if (writer === 'replace_compressed_text') return !tar;
+    return true;
+  });
 }
 
 export function fastEditActions(
@@ -150,7 +171,7 @@ export function fastEditActions(
   const gltf = gltfFormat(artifact);
   return (Object.keys(writers) as FastEditAction['kind'][]).filter(
     (kind) =>
-      (gltf && (kind === 'transform' || kind === 'rename')) ||
+      (gltf && (kind === 'transform' || kind === 'rename' || kind === 'set_color')) ||
       writers[kind].some((writer) => available.includes(writer)),
   );
 }
@@ -393,6 +414,47 @@ function fileAction(
         };
       throw unsupported();
     }
+    case 'set_color': {
+      const id = selectedTarget(snapshot, action.target);
+      const objectId = targetName(id);
+      if (allows('recolor_step_part')) {
+        const selectedFace = action.target === undefined ? snapshot.selected?.face : undefined;
+        const faceIndex =
+          action.faceIndex ?? (selectedFace?.kind === 'surface' ? selectedFace.index : undefined);
+        return faceIndex === undefined
+          ? { kind: 'recolor_step_part', objectId, color: action.color }
+          : { kind: 'recolor_step_face', objectId, faceIndex, color: action.color };
+      }
+      if (allows('edit_usd_prim') && action.faceIndex === undefined)
+        return {
+          kind: 'edit_usd_prim',
+          primPath: modelObject(snapshot, id)?.usdPrimPath ?? objectId,
+          color: action.color,
+        };
+      throw unsupported();
+    }
+    case 'replace_text': {
+      if (action.find === undefined && action.all !== undefined)
+        throw new Error('Provide an exact match when setting all.');
+      if (allows('replace_compressed_text')) {
+        if (action.find === undefined)
+          throw new Error('Provide an exact match in the compressed text.');
+        return {
+          kind: 'replace_compressed_text',
+          find: action.find,
+          replacement: action.text,
+          all: action.all,
+        };
+      }
+      return action.find === undefined
+        ? { kind: 'replace_text', text: action.text }
+        : {
+            kind: 'replace_text_match',
+            find: action.find,
+            replacement: action.text,
+            all: action.all,
+          };
+    }
     case 'trim': {
       const { start, end, channelIds } = action;
       if (typeof start === 'string' && typeof end === 'string' && allows('trim_recording'))
@@ -454,11 +516,7 @@ function sceneActions(
   return gltfSceneEdits.parse(edits);
 }
 
-export async function prepareGltfEdit(
-  artifact: Artifact,
-  edits: GltfSceneEdit[],
-  signal: AbortSignal,
-) {
+async function prepareGltfEdit(artifact: Artifact, edits: GltfSceneEdit[], signal: AbortSignal) {
   const format = gltfFormat(artifact);
   if (!format) throw new Error('Open a GLB or glTF scene.');
   const [{ editGltfScene }, { readBytes }] = await Promise.all([
@@ -477,8 +535,29 @@ export async function prepareFastFileEdit(
   signal: AbortSignal,
 ) {
   if (!fastEditActions(artifact, snapshot.context).includes(action.kind)) throw unsupported();
-  if (gltfFormat(artifact) && (action.kind === 'transform' || action.kind === 'rename'))
-    return prepareGltfEdit(artifact, sceneActions(snapshot, action), signal);
+  const format = gltfFormat(artifact);
+  if (format) {
+    if (action.kind === 'transform' || action.kind === 'rename')
+      return prepareGltfEdit(artifact, sceneActions(snapshot, action), signal);
+    if (action.kind === 'set_color') {
+      if (action.faceIndex !== undefined) throw unsupported();
+      const part = modelObject(snapshot, selectedTarget(snapshot, action.target));
+      if (part?.node === undefined || part.primitive === undefined || !part.color)
+        throw new Error('Choose a recolorable model part.');
+      const [{ repaintGlb, repaintGltf }, { readBytes }] = await Promise.all([
+        import('./viewers/glb-edits'),
+        import('./backend'),
+      ]);
+      const source = await readBytes(artifact, hostPreviewLimit, false, signal);
+      return (format === 'gltf' ? repaintGltf : repaintGlb)(source, [
+        {
+          node: part.node,
+          primitive: part.primitive,
+          color: action.color.toLowerCase(),
+        },
+      ]);
+    }
+  }
   return prepareFileEdit(
     artifact,
     fileEditAction.parse(fileAction(artifact, snapshot, action)),

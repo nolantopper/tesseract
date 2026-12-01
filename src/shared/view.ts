@@ -145,7 +145,6 @@ export const viewerContext = z.discriminatedUnion('kind', [
     highlightedPart: objectId.optional(),
     isolatedPart: objectId.optional(),
     joints: z.array(modelJoint).max(maxModelJoints).optional(),
-    canRotate: z.literal(true).optional(),
     stlBounds: z.object({ min: xyz, max: xyz }).optional(),
     objBounds: z.object({ min: xyz, max: xyz }).optional(),
     axes: modelAxesPlacement.optional(),
@@ -272,18 +271,6 @@ export const viewerContext = z.discriminatedUnion('kind', [
 ]);
 
 const setColor = z.object({ kind: z.literal('set_color'), objectId, color }).strict();
-const setFaceColor = z
-  .object({
-    kind: z.literal('set_face_color'),
-    objectId,
-    faceIndex: z.number().int().nonnegative(),
-    color,
-  })
-  .strict();
-const rotateModel = z
-  .object({ kind: z.literal('rotate_model'), axis: z.enum(['x', 'y', 'z']) })
-  .strict();
-export const modelEditAction = z.discriminatedUnion('kind', [setColor, setFaceColor, rotateModel]);
 export const modelViewPresets = [
   'perspective',
   'front',
@@ -480,16 +467,10 @@ export const previewViewAction = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('capture') }).strict(),
   z.object({ kind: z.literal('undo') }).strict(),
 ]);
-const viewAction = z.discriminatedUnion('kind', [
-  ...previewViewAction.options,
-  setFaceColor,
-  rotateModel,
-]);
 export const viewCommand = z.object({
   id: z.string().uuid(),
-  action: viewAction,
+  action: previewViewAction,
   measurementFaces: facePair.optional(),
-  save: z.literal(true).optional(),
 });
 const viewSample = z.object({
   timestampNs: timestamp,
@@ -543,7 +524,7 @@ export const viewImage = z
   .regex(/^\/9j\/[a-zA-Z0-9+/]+={0,2}$/);
 
 export type ViewerContext = z.infer<typeof viewerContext>;
-export type ViewAction = z.infer<typeof viewAction>;
+export type ViewAction = z.infer<typeof previewViewAction>;
 export type ViewCommand = z.infer<typeof viewCommand>;
 export type ViewResult = z.infer<typeof viewResult>;
 export type ViewSample = z.infer<typeof viewSample>;
@@ -681,10 +662,6 @@ export function validateViewAction(
       )
         throw new Error('That part is hidden by isolation. Show all parts first.');
       return;
-    case 'rotate_model':
-      if (context?.kind !== 'model' || !context.canRotate)
-        throw new Error('This model cannot be rotated in place.');
-      return;
     case 'set_color':
       if (
         context?.kind !== 'model' ||
@@ -692,13 +669,6 @@ export function validateViewAction(
       )
         throw new Error('That part cannot be recolored in this preview.');
       return;
-    case 'set_face_color': {
-      const mesh =
-        context?.kind === 'model' && context.objects.find(({ id }) => id === action.objectId);
-      if (!mesh || action.faceIndex >= (mesh.editableSurfaces ?? 0))
-        throw new Error('That face cannot be recolored in this preview.');
-      return;
-    }
     case 'set_joint': {
       const joint =
         context?.kind === 'model' && context.joints?.find(({ id }) => id === action.jointId);

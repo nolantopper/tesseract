@@ -27,16 +27,8 @@ import {
 } from '../../shared/view';
 import { Icon } from '../Icon';
 import Select from '../Select';
-import {
-  readBytes,
-  canDownloadArtifact,
-  canPrepareHostFileEdit,
-  downloadArtifact,
-  saveHostFile,
-} from '../backend';
-import { repaintGlb, repaintGltf, type GlbPaint } from './glb-edits';
-import { isRotatableMesh, rotateMeshSource, type RotationAxis } from './mesh-edits';
-import { editStepFile } from './step-file';
+import { canDownloadArtifact, downloadArtifact } from '../backend';
+import { repaintGlb, type GlbPaint } from './glb-edits';
 import { buildPose, type Joint, type JointHandle } from './model-joints';
 import { dragJoint } from './model-joint-drag';
 import {
@@ -121,17 +113,7 @@ function ModelScene({
 }) {
   const mount = useRef<HTMLDivElement>(null);
   const announcement = useRef<HTMLDivElement>(null);
-  const paint = useRef<
-    | ((id: string, color: string, save?: boolean, signal?: AbortSignal) => Promise<string>)
-    | undefined
-  >(undefined);
-  const paintFace = useRef<
-    | ((id: string, index: number, color: string, signal?: AbortSignal) => Promise<string>)
-    | undefined
-  >(undefined);
-  const rotateModel = useRef<
-    ((axis: RotationAxis, signal?: AbortSignal) => Promise<string>) | undefined
-  >(undefined);
+  const paint = useRef<((id: string, color: string) => string) | undefined>(undefined);
   const measureFaces = useRef<
     ((ids: [string, string], signal?: AbortSignal) => Promise<FaceMeasurement>) | undefined
   >(undefined);
@@ -346,10 +328,7 @@ function ModelScene({
     applyAccent();
     const paintable = new Map<string, PaintablePart>();
     const colors = new Map<string, string>();
-    // Keep direct-edit callbacks available while an indexed file awaits a write grant.
-    const canPrepareEdit = canPrepareHostFileEdit(artifact);
-    const editStep =
-      artifact.format.id === 'step' && artifact.size <= 8 * 1024 * 1024 && canPrepareEdit;
+    const editStep = artifact.format.id === 'step' && artifact.size <= 8 * 1024 * 1024;
     let source: ArrayBuffer | undefined;
     const resize = () => {
       const width = Math.max(1, host.clientWidth),
@@ -919,7 +898,6 @@ function ModelScene({
           isVisible(pointed.highlight.target.object) && { highlightedPart: pointed.id }),
         ...(isolatedObject && { isolatedPart: isolatedObject.userData.viewerId }),
         joints: pose?.read(),
-        ...(rotateModel.current && { canRotate: true }),
         ...(meshBounds &&
           (format === 'stl' ? { stlBounds: meshBounds } : { objBounds: meshBounds })),
         objects: [...visible].map((object) => {
@@ -1035,33 +1013,6 @@ function ModelScene({
               material.needsUpdate = true;
             }
       scene.add(object);
-      const editSignal = (signal?: AbortSignal) =>
-        signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
-      if (editStep)
-        paintFace.current = async (id, faceIndex, color, requestedSignal) => {
-          const signal = editSignal(requestedSignal);
-          const target = targetById(`${id}/surface/${faceIndex}`);
-          if (!target?.face) throw new Error('The selected STEP face is unavailable.');
-          const bytes = await editStepFile(
-            artifact,
-            {
-              mesh: Number(id.slice(7)),
-              face: faceIndex,
-              color,
-            },
-            signal,
-          );
-          await saveHostFile(artifact, bytes, signal);
-          return `Saved face ${faceIndex + 1} color.`;
-        };
-      const format = artifact.format.id;
-      if (isRotatableMesh(format) && artifact.size <= 8 * 1024 * 1024 && canPrepareEdit)
-        rotateModel.current = async (axis, requestedSignal) => {
-          const signal = editSignal(requestedSignal);
-          const bytes = await readBytes(artifact, undefined, false, signal);
-          await saveHostFile(artifact, rotateMeshSource(bytes, format, axis), signal);
-          return `Saved 90° rotation around ${axis.toUpperCase()}.`;
-        };
       const description = ['Press 0 for perspective, 1 through 6 for axis views, or Home to fit.'];
       let shortcuts = '0 1 2 3 4 5 6 Home';
       if (surfaces.length) description.push('Hold Option or Alt to pick a face.');
@@ -1205,7 +1156,7 @@ function ModelScene({
             const { node, primitive } = paintable.get(id)!;
             edits.push({ node, primitive, color });
           }
-          return (artifact.format.id === 'gltf' ? repaintGltf : repaintGlb)(model, edits);
+          return repaintGlb(model, edits);
         };
         const save = async () => {
           await downloadArtifact(
@@ -1214,18 +1165,10 @@ function ModelScene({
             encodeEdits(colors),
           );
         };
-        paint.current = async (id, color, persist, requestedSignal) => {
+        paint.current = (id, color) => {
           const part = paintable.get(id);
           if (!part) throw new Error('This part does not support recoloring.');
           const next = color.toLowerCase();
-          if (persist) {
-            await saveHostFile(
-              artifact,
-              encodeEdits(new Map([[id, next]])),
-              editSignal(requestedSignal),
-            );
-            return `Saved ${partName(part.mesh)} color.`;
-          }
           if (colors.get(id) === next) return 'Part already has that color.';
           const { mesh, material } = part;
           if (mesh.material !== material) (mesh.material as T.Material).dispose();
@@ -1277,7 +1220,7 @@ function ModelScene({
           return;
         }
         releaseModel = model.release;
-        if (artifact.format.id === 'glb' || canPrepareEdit) source = model.source;
+        source = model.source;
         addRoot(model.object, model.parser, model.joints);
       })
       .catch(fail);
@@ -1350,8 +1293,6 @@ function ModelScene({
       colorScheme.removeEventListener('change', applyAccent);
       orbit.dispose();
       paint.current = undefined;
-      paintFace.current = undefined;
-      rotateModel.current = undefined;
       changePose.current = undefined;
       updateChatHighlight.current = undefined;
       if (colors.size) callbacks.current.onSaveCopy?.();
@@ -1422,21 +1363,7 @@ function ModelScene({
         else if (action.kind === 'set_joint' && changePose.current)
           message = changePose.current(action.jointId, action.value);
         else if (action.kind === 'set_color' && paint.current)
-          message = await paint.current(
-            action.objectId,
-            action.color,
-            command.save,
-            command.signal,
-          );
-        else if (command.save && action.kind === 'set_face_color' && paintFace.current)
-          message = await paintFace.current(
-            action.objectId,
-            action.faceIndex,
-            action.color,
-            command.signal,
-          );
-        else if (command.save && action.kind === 'rotate_model' && rotateModel.current)
-          message = await rotateModel.current(action.axis, command.signal);
+          message = paint.current(action.objectId, action.color);
         else {
           const view = modelViewAction.safeParse(action);
           if (!view.success || !changeModelView.current)
