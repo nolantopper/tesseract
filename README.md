@@ -1,4 +1,7 @@
-<img src="assets/readme-logo.png" alt="Tesseract logo" width="64" height="64" align="right">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/panel-icon.png">
+  <img src="assets/panel-icon-light.png" alt="Tesseract logo" width="64" height="64" align="right">
+</picture>
 
 # Tesseract
 
