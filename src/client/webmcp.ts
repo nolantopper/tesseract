@@ -11,14 +11,18 @@ import { gltfSceneEdits } from '../shared/gltf-edits';
 import {
   canDownloadArtifact,
   canSaveHostFile,
+  confirmHostFileWriteAccess,
+  downloadArtifact,
   encodeBytes,
   openPath,
   patchHostFile,
   readBytes,
   readRange,
 } from './backend';
-import { fileEditAction, fileEditActions, prepareFileEdit } from './file-edit-actions';
+import { fileEditAction, fileEditActions, prepareFileEdit, usdPath } from './file-edit-actions';
 import type { DraftControls } from './file-draft';
+import type { StlTask } from './viewers/geometry.worker';
+import { stlEditLimit, stlTriangleLimit, type StlPoint } from './viewers/stl-mesh';
 
 export type LivePanel = {
   artifact: Artifact;
@@ -44,25 +48,146 @@ const fileIdentity = z
     revision: z.string().min(1).max(200),
   })
   .strict();
+const stagedFileIdentity = fileIdentity.extend({
+  previewOnly: z
+    .boolean()
+    .optional()
+    .describe(
+      'Keep the edit as a draft for review. Writable files autosave after the edited preview loads unless this is true.',
+    ),
+});
 const modelEditInput = fileIdentity.extend({ action: modelEditAction });
-const stageBytesInput = fileIdentity.extend({ edits: byteEdits });
-const stageEditInput = fileIdentity.extend({ action: fileEditAction });
-const stageSceneInput = fileIdentity.extend({ edits: gltfSceneEdits });
+const stageBytesInput = stagedFileIdentity.extend({ edits: byteEdits });
+const stageEditInput = stagedFileIdentity.extend({ action: fileEditAction });
+const stageSceneInput = stagedFileIdentity.extend({ edits: gltfSceneEdits });
 const offset = z.number().int().nonnegative();
 const encodedBytes = z.base64().max(24_000);
-const stageReplacementInput = fileIdentity.extend({
+const stageReplacementInput = stagedFileIdentity.extend({
   replacement: z.union([
     z.strictObject({ path: z.string().min(1).max(4096) }),
     z.strictObject({ base64: encodedBytes }),
   ]),
 });
-const drillInput = fileIdentity.extend({
+const drillInput = stagedFileIdentity.extend({
   node: offset,
   primitive: offset,
   center: z.tuple([z.number(), z.number(), z.number()]),
   axis: z.enum(['x', 'y', 'z']),
   radius: z.number().positive(),
   depth: z.number().positive(),
+});
+const stlPoint = z.tuple([z.number(), z.number(), z.number()]);
+const stlSize = z.number().positive();
+const stlDrillInput = stagedFileIdentity.extend({
+  diameter: stlSize.describe('Diameter in model units.'),
+  depth: stlSize.describe('Depth inward from the entry point, in model units.'),
+  placement: z
+    .strictObject({ entry: stlPoint, direction: stlPoint })
+    .describe(
+      'Entry point on the surface and inward direction, in model coordinates. Omit to use the selected face.',
+    )
+    .optional(),
+});
+const stepExportInput = fileIdentity.extend({
+  objectId: z
+    .string()
+    .regex(/^object-\d+$/)
+    .optional()
+    .describe('Selected STEP part ID. Omit to export the entire model.'),
+  toleranceMm: z
+    .number()
+    .min(0.001)
+    .max(100)
+    .optional()
+    .describe(
+      'Absolute linear tessellation deflection in millimeters. Omit for the viewer default.',
+    ),
+});
+const usdSolidInput = fileIdentity.extend({ primPath: usdPath });
+const stlPlane = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('coordinates'), point: stlPoint, normal: stlPoint }),
+  z.strictObject({
+    kind: z.literal('selected_face'),
+    offset: z.number().describe('Signed distance along the outward face normal, in model units.'),
+  }),
+]);
+const stlSplitInput = fileIdentity.extend({ plane: stlPlane });
+const stlEditInput = stagedFileIdentity.extend({
+  action: z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('trim'),
+      plane: stlPlane,
+      keep: z
+        .enum(['positive', 'negative'])
+        .describe('Which side to keep relative to the plane normal.'),
+    }),
+    z.strictObject({
+      kind: z.literal('primitive'),
+      operation: z.enum(['add', 'subtract']),
+      center: stlPoint,
+      shape: z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('box'), size: z.tuple([stlSize, stlSize, stlSize]) }),
+        z.strictObject({ kind: z.literal('sphere'), diameter: stlSize }),
+      ]),
+    }),
+    z.strictObject({
+      kind: z.literal('repair'),
+      orientFaces: z.boolean().optional(),
+      removeInvalidTriangles: z.boolean().optional(),
+      maxHolePerimeter: stlSize.optional(),
+      maxFragmentTriangles: z.number().int().positive().max(stlTriangleLimit).optional(),
+    }),
+    z.strictObject({
+      kind: z.literal('pattern'),
+      diameter: stlSize,
+      depth: stlSize,
+      columns: z.number().int().min(1).max(8),
+      rows: z.number().int().min(1).max(8),
+      pitchX: stlSize,
+      pitchY: stlSize,
+      xDirection: stlPoint.optional(),
+    }),
+    z.strictObject({
+      kind: z.literal('boolean'),
+      path: z
+        .string()
+        .min(1)
+        .max(4096)
+        .describe(
+          'Path to the second STL or plain triangle OBJ within a configured workspace folder.',
+        ),
+      operation: z.enum(['add', 'subtract', 'intersect']),
+      offset: stlPoint
+        .optional()
+        .describe('Translation applied to the second mesh, in model units.'),
+      clearance: z
+        .number()
+        .nonnegative()
+        .optional()
+        .describe('Approximate outward offset of the subtracting mesh, in model units.'),
+    }),
+    z.strictObject({
+      kind: z.literal('simplify'),
+      targetTriangles: z.number().int().min(4).max(stlTriangleLimit),
+      maxDeviation: stlSize.describe('Maximum allowed surface deviation, in model units.'),
+    }),
+    z.strictObject({
+      kind: z.literal('hollow'),
+      wallThickness: stlSize,
+      resolution: stlSize.optional().describe('Signed-distance grid edge length, in model units.'),
+      drains: z
+        .array(
+          z.strictObject({
+            entry: stlPoint.describe('Point on the original outside surface.'),
+            direction: stlPoint.describe('Inward drill direction.'),
+            diameter: stlSize,
+            depth: stlSize,
+          }),
+        )
+        .max(8)
+        .optional(),
+    }),
+  ]),
 });
 const finishEditInput = fileIdentity.extend({
   decision: z
@@ -98,11 +223,17 @@ function readPanel(panel: LivePanel, includeImage?: boolean) {
       fileActions: canStage ? fileEditActions(artifact) : [],
       scene: canStage && ['glb', 'gltf'].includes(artifact.format.id),
       drill: canStage && artifact.format.id === 'glb',
+      stlGeometry: canStage && artifact.format.id === 'stl' && artifact.size <= stlEditLimit,
+      objGeometry: canStage && artifact.format.id === 'obj' && artifact.size <= stlEditLimit,
+      stepMeshExport:
+        artifact.format.id === 'step' && artifact.size <= 8 * 1024 * 1024 && canDownloadArtifact(),
       byteEdits: canStage && artifact.size <= 64 * 1024 * 1024,
       replace: canStage,
       canSave: draft?.canSave ?? canSaveHostFile(artifact),
       canCopy: draft?.canCopy ?? canDownloadArtifact(),
       draft: draft?.status,
+      ...(draft?.autoSave && { autoSave: true }),
+      ...(panel.edits.hasTextDraft() && { textDraft: 'unsaved' }),
     },
   };
   if (!includeImage) return view;
@@ -111,6 +242,77 @@ function readPanel(panel: LivePanel, includeImage?: boolean) {
     structuredContent: { ...view, hasImage: Boolean(image) },
     content: image ? [{ type: 'image', mimeType: 'image/jpeg', data: image }] : [],
   };
+}
+
+function selectedMeshFace(panel: LivePanel) {
+  const parts = panel.read().selected?.parts;
+  const point = parts?.[0]?.localCoordinates;
+  const normal = parts?.[0]?.face?.localNormal;
+  if (parts?.length !== 1 || !point || !normal)
+    throw new Error('Option-click (Alt-click) one mesh face at the desired point.');
+  return { point, normal };
+}
+
+function resolveStlPlane(panel: LivePanel, plane: z.infer<typeof stlPlane>) {
+  if (plane.kind === 'coordinates') return { point: plane.point, normal: plane.normal };
+  const { point, normal } = selectedMeshFace(panel);
+  const [x, y, z] = normal;
+  const { offset } = plane;
+  const entry: StlPoint = [point[0] + x * offset, point[1] + y * offset, point[2] + z * offset];
+  return { point: entry, normal };
+}
+
+function checkSolidMeshArtifact(artifact: Artifact) {
+  const format = artifact.format.id;
+  if (format !== 'stl' && format !== 'obj')
+    throw new Error('Open an STL or plain triangle OBJ mesh.');
+  if (artifact.size > stlEditLimit)
+    throw new Error(`${format.toUpperCase()} edit limit is ${stlEditLimit / 1024 / 1024} MiB.`);
+  return format;
+}
+
+type StlRequest =
+  | Exclude<StlTask, { kind: 'stl-boolean' }>
+  | (Omit<Extract<StlTask, { kind: 'stl-boolean' }>, 'operand'> & { path: string });
+
+async function runSolidMeshTask(artifact: Artifact, request: StlRequest, signal?: AbortSignal) {
+  const meshFormat = checkSolidMeshArtifact(artifact) === 'obj' ? 'obj' : undefined;
+  const { runGeometryTask } = await import('./viewers/geometry-worker');
+  const source = await readBytes(artifact, stlEditLimit, false, signal);
+  if (request.kind !== 'stl-boolean')
+    return runGeometryTask(source, { ...request, meshFormat }, signal);
+  const other = await openPath(request.path, signal);
+  const operandFormat = checkSolidMeshArtifact(other) === 'obj' ? 'obj' : undefined;
+  const operand = await readBytes(other, stlEditLimit, false, signal);
+  return runGeometryTask(
+    source,
+    { kind: 'stl-boolean', meshFormat, operand, operandFormat, options: request.options },
+    signal,
+  );
+}
+
+async function stageSolidMesh(
+  panel: LivePanel,
+  resolve: () => StlRequest,
+  signal?: AbortSignal,
+  previewOnly?: boolean,
+) {
+  const { artifact, edits } = panel;
+  checkSolidMeshArtifact(artifact);
+  const task = resolve();
+  let report: object | undefined;
+  const staged = await edits.stage(
+    artifact,
+    async (file, stopped) => {
+      const result = await runSolidMeshTask(file, task, stopped);
+      if (!result.bytes) throw new Error('Geometry worker returned no mesh data.');
+      report = result.report;
+      return result.bytes;
+    },
+    signal,
+    previewOnly,
+  );
+  return report ? Object.assign({}, staged, { report }) : staged;
 }
 
 export function registerWebMcp(getPanel: () => LivePanel | undefined) {
@@ -168,7 +370,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_change_view',
       description:
-        'Change this open Tesseract preview. Point at a model part with highlight_part and an objectId from context.objects. Supply face.kind and face.index for a specific face. Use clear_highlight to dismiss it. For all recording topics use mcap_view with layout.allTopics set to true. Changes apply to the preview.',
+        'Change this open Tesseract preview. Use fit_model to frame the whole 3D model, zoom_model with direction in or out to change camera distance, or focus_model_part with an objectId from context.objects to frame that part. Use set_model_axes with placement corner (top right), origin, or off to show or hide model axes. Use corner if the user gives no placement. Point at a model part with highlight_part and an objectId from context.objects. Supply face.kind and face.index for a specific face. Use clear_highlight to dismiss it. For all recording topics use mcap_view with layout.allTopics set to true. Changes apply to the preview.',
       inputSchema: z.toJSONSchema(changeInput),
       annotations: { readOnlyHint: false },
       execute(input, options) {
@@ -188,16 +390,22 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
         'Save a part color, STEP surface color, or 90-degree model rotation to the open file. Get its artifact ID, revision, and target from tesseract_read_view. This writes to disk.',
       inputSchema: z.toJSONSchema(modelEditInput),
       annotations: { readOnlyHint: false, consequentialHint: true },
-      execute(input, options) {
+      async execute(input, options) {
         const args = modelEditInput.safeParse(input);
         if (!args.success) return { error: 'Invalid model edit.' };
         const panel = getPanel();
         const { artifactId, revision, action } = args.data;
         if (!panel || panel.artifact.id !== artifactId || panel.artifact.revision !== revision)
           return { error: 'The open file changed. Read it again before saving.' };
-        if (!canSaveHostFile(panel.artifact))
-          return { error: 'Open the model in a writable native Codex file tab.' };
-        return panel.change(action, options?.signal, true);
+        try {
+          if (!(await confirmHostFileWriteAccess(panel.artifact, options?.signal)))
+            return { error: 'Open the model in a writable native Codex file tab.' };
+          if (getPanel()?.artifact !== panel.artifact)
+            return { error: 'The open file changed. Read it again before saving.' };
+          return await panel.change(action, options?.signal, true);
+        } catch (error) {
+          return { error: error instanceof Error ? error.message : 'Couldn’t edit the model.' };
+        }
       },
     },
     {
@@ -205,7 +413,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       description:
         'Stage insertions, deletions, or replacements using ascending offsets relative to the current draft. Supply expected bytes for each changed range. The caller must maintain format headers, offsets, and checksums.',
       inputSchema: z.toJSONSchema(stageBytesInput),
-      annotations: { readOnlyHint: false },
+      annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {
         const args = stageBytesInput.safeParse(input);
         if (!args.success) return { error: 'Invalid byte edits.' };
@@ -217,6 +425,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
               return spliceFileBytes(source, args.data.edits);
             },
             options?.signal,
+            args.data.previewOnly,
           ),
         );
       },
@@ -224,9 +433,9 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_stage_file_edit',
       description:
-        'Preview a format-aware edit. Read the file revision, available actions, and selected USD prim path (usdPrimPath) with tesseract_read_view. Edits remain unsaved until reviewed.',
+        'Preview a format-aware edit. Use import_usd_asset in a USDZ scene to add a workspace model file, or duplicate_usd_part to copy a selected part or imported model. Read the file revision, available actions, and selected USD prim path (usdPrimPath) with tesseract_read_view. Writable file edits autosave after the preview loads. Set previewOnly to review first.',
       inputSchema: z.toJSONSchema(stageEditInput),
-      annotations: { readOnlyHint: false },
+      annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {
         const args = stageEditInput.safeParse(input);
         if (!args.success) return { error: 'Invalid file edit.' };
@@ -236,6 +445,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
             (file, signal, original) =>
               prepareFileEdit(file, args.data.action, signal, undefined, original),
             options?.signal,
+            args.data.previewOnly,
           ),
         );
       },
@@ -245,7 +455,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       description:
         'Preview a batch of GLB/glTF scene edits. Read source node and primitive indices from tesseract_read_view. Translation uses parent-space glTF units (metres) and rotation uses local XYZ degrees. A duplicate can be referenced by its alias within the batch.',
       inputSchema: z.toJSONSchema(stageSceneInput),
-      annotations: { readOnlyHint: false },
+      annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {
         const args = stageSceneInput.safeParse(input);
         if (!args.success) return { error: 'Invalid scene edit.' };
@@ -260,6 +470,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
               return editGltfScene(source, format, args.data.edits);
             },
             options?.signal,
+            args.data.previewOnly,
           );
         });
       },
@@ -269,7 +480,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       description:
         'Preview a cylindrical cut through an embedded GLB mesh. Read the node, primitive and local coordinates from tesseract_read_view. Center, depth and radius use mesh-local metres. Supports plain closed triangle meshes.',
       inputSchema: z.toJSONSchema(drillInput),
-      annotations: { readOnlyHint: false },
+      annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {
         const args = drillInput.safeParse(input);
         if (!args.success) return { error: 'Invalid drill parameters.' };
@@ -279,7 +490,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
           return edits.stage(
             artifact,
             async (file, signal) => {
-              const { drillGlbInWorker } = await import('./viewers/gltf-geometry-worker');
+              const { drillGlbInWorker } = await import('./viewers/geometry-worker');
               const source = await readBytes(file, undefined, false, signal);
               return drillGlbInWorker(
                 source,
@@ -289,16 +500,259 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
               );
             },
             options?.signal,
+            args.data.previewOnly,
           );
+        });
+      },
+    },
+    {
+      name: 'tesseract_list_usd_materials',
+      description:
+        'List existing material prim paths from the open USD scene or USDZ package. Use a path with edit_usd_prim to assign a material.',
+      inputSchema: z.toJSONSchema(fileIdentity),
+      annotations: { readOnlyHint: true },
+      execute(input, options) {
+        const args = fileIdentity.safeParse(input);
+        if (!args.success) return { error: 'Read the open USD file ID and revision first.' };
+        return withFile(args.data, async ({ artifact, edits }) => {
+          if (!['usd', 'usda', 'usdc', 'usdz'].includes(artifact.format.id))
+            throw new Error('Open a USD scene.');
+          const signal = AbortSignal.any([
+            AbortSignal.timeout(20_000),
+            ...(options?.signal ? [options.signal] : []),
+          ]);
+          const original = edits.review(artifact)?.source ?? artifact;
+          const { inspectUsdMaterials } = await import('./viewers/usd-file');
+          const source = await readBytes(artifact, 64 * 1024 * 1024, false, signal);
+          return inspectUsdMaterials(original, source, signal);
+        });
+      },
+    },
+    {
+      name: 'tesseract_inspect_usd_mesh',
+      description:
+        'Inspect one USD Mesh prim for solid editing. Returns topology and bounds in prim-local coordinates for the edit_usd_mesh file action. Get the prim path and file identity from tesseract_read_view.',
+      inputSchema: z.toJSONSchema(usdSolidInput),
+      annotations: { readOnlyHint: true },
+      execute(input, options) {
+        const args = usdSolidInput.safeParse(input);
+        if (!args.success) return { error: 'Choose a USD Mesh prim.' };
+        return withFile(args.data, async ({ artifact, edits }) => {
+          if (!fileEditActions(artifact).includes('edit_usd_mesh'))
+            throw new Error('Open a text USD, USDA, or USDZ scene within the edit size limit.');
+          const timeout = AbortSignal.timeout(20_000);
+          const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+          const original = edits.review(artifact)?.source ?? artifact;
+          const [{ readUsdSolidFile }, { runGeometryTask }, source] = await Promise.all([
+            import('./viewers/usd-file'),
+            import('./viewers/geometry-worker'),
+            readBytes(artifact, undefined, false, signal),
+          ]);
+          const { primPath } = args.data;
+          const { bytes, bounds } = await readUsdSolidFile(original, source, primPath, signal);
+          const { report } = await runGeometryTask(bytes, { kind: 'stl-inspect' }, signal);
+          return { primPath, bounds, topology: report };
+        });
+      },
+    },
+    {
+      name: 'tesseract_stage_stl_drill',
+      description:
+        'Preview a cylindrical cut in a closed STL or plain triangle OBJ. Supply the entry point and inward direction, or use an Option-clicked (Alt-clicked) face. Read the current file ID, revision, and model bounds with tesseract_read_view.',
+      inputSchema: z.toJSONSchema(stlDrillInput),
+      annotations: { readOnlyHint: false, consequentialHint: true },
+      execute(input, options) {
+        const args = stlDrillInput.safeParse(input);
+        if (!args.success) return { error: 'Enter a positive diameter and depth.' };
+        return withFile(args.data, (panel) =>
+          stageSolidMesh(
+            panel,
+            () => {
+              const { diameter, depth, placement } = args.data;
+              const { entry, direction } =
+                placement ??
+                (() => {
+                  const {
+                    point,
+                    normal: [x, y, z],
+                  } = selectedMeshFace(panel);
+                  return { entry: point, direction: [-x, -y, -z] as StlPoint };
+                })();
+              return {
+                kind: 'stl-edit',
+                edit: {
+                  kind: 'drill',
+                  entry,
+                  direction,
+                  diameter,
+                  depth,
+                },
+              };
+            },
+            options?.signal,
+            args.data.previewOnly,
+          ),
+        );
+      },
+    },
+    {
+      name: 'tesseract_stage_stl_edit',
+      description:
+        'Preview an STL or plain triangle OBJ edit. Supports trim, primitives, repair, rectangular hole patterns, Booleans with a second STL or OBJ, simplification, and approximate hollowing with drain holes. Read the file ID, revision, and bounds with tesseract_read_view between edits. Outputs keep the open file format.',
+      inputSchema: z.toJSONSchema(stlEditInput),
+      annotations: { readOnlyHint: false, consequentialHint: true },
+      execute(input, options) {
+        const args = stlEditInput.safeParse(input);
+        if (!args.success) return { error: 'Invalid solid mesh edit.' };
+        const { action } = args.data;
+        return withFile(args.data, (panel) =>
+          stageSolidMesh(
+            panel,
+            () => {
+              switch (action.kind) {
+                case 'primitive':
+                  return {
+                    kind: 'stl-edit',
+                    edit: { kind: action.operation, center: action.center, shape: action.shape },
+                  };
+                case 'repair': {
+                  const { kind: _, ...options } = action;
+                  return { kind: 'stl-repair', options };
+                }
+                case 'pattern': {
+                  const { kind: _, ...grid } = action;
+                  const { point: entry, normal } = selectedMeshFace(panel);
+                  const [x, y, z] = normal;
+                  return {
+                    kind: 'stl-pattern',
+                    pattern: { ...grid, entry, direction: [-x, -y, -z] },
+                  };
+                }
+                case 'boolean': {
+                  const { kind: _, path, ...options } = action;
+                  return { kind: 'stl-boolean', path, options };
+                }
+                case 'simplify': {
+                  const { kind: _, ...options } = action;
+                  return { kind: 'stl-simplify', options };
+                }
+                case 'hollow': {
+                  const { kind: _, drains = [], ...options } = action;
+                  return { kind: 'stl-hollow', options: { ...options, drains } };
+                }
+                case 'trim': {
+                  const { point, normal } = resolveStlPlane(panel, action.plane);
+                  const [x, y, z] = normal;
+                  return {
+                    kind: 'stl-edit',
+                    edit: {
+                      kind: 'trim',
+                      point,
+                      normal: action.keep === 'positive' ? normal : [-x, -y, -z],
+                    },
+                  };
+                }
+              }
+            },
+            options?.signal,
+            args.data.previewOnly,
+          ),
+        );
+      },
+    },
+    {
+      name: 'tesseract_inspect_stl',
+      description:
+        'Inspect an STL or plain triangle OBJ for open boundaries, nonmanifold edges and vertices, winding defects, and disconnected components.',
+      inputSchema: z.toJSONSchema(fileIdentity),
+      annotations: { readOnlyHint: true },
+      execute(input, options) {
+        const args = fileIdentity.safeParse(input);
+        if (!args.success) return { error: 'Read the open mesh file ID and revision first.' };
+        return withFile(args.data, async ({ artifact }) => {
+          const { report } = await runSolidMeshTask(
+            artifact,
+            { kind: 'stl-inspect' },
+            options?.signal,
+          );
+          return report;
+        });
+      },
+    },
+    {
+      name: 'tesseract_export_stl_split',
+      description:
+        'Split a closed STL or plain triangle OBJ with a plane and export both capped halves in a ZIP. The halves keep the source format. Use trim to preview just one half in the current tab.',
+      inputSchema: z.toJSONSchema(stlSplitInput),
+      annotations: { readOnlyHint: false, consequentialHint: true },
+      execute(input, options) {
+        const args = stlSplitInput.safeParse(input);
+        if (!args.success) return { error: 'Specify a split plane.' };
+        return withFile(args.data, async (panel) => {
+          const { artifact } = panel;
+          checkSolidMeshArtifact(artifact);
+          if (!canDownloadArtifact()) throw new Error('This host can’t save a copy.');
+          const plane = resolveStlPlane(panel, args.data.plane);
+          const { bytes } = await runSolidMeshTask(
+            artifact,
+            { kind: 'stl-split', plane, name: artifact.name },
+            options?.signal,
+          );
+          if (!bytes) throw new Error('Geometry worker returned no split archive.');
+          options?.signal?.throwIfAborted();
+          if (getPanel()?.artifact !== artifact)
+            throw new Error('The open mesh changed before export.');
+          const name = `${artifact.name.replace(/\.(?:stl|obj)$/i, '')}-split.zip`;
+          await downloadArtifact(name, 'application/zip', bytes);
+          return { status: 'exported', name, size: bytes.byteLength };
+        });
+      },
+    },
+    {
+      name: 'tesseract_export_step_mesh',
+      description:
+        'Export a tessellated copy of the entire STEP file or one selected part as binary STL in millimeters for mesh editing. The STEP source is preserved.',
+      inputSchema: z.toJSONSchema(stepExportInput),
+      annotations: { readOnlyHint: false, consequentialHint: true },
+      execute(input, options) {
+        const args = stepExportInput.safeParse(input);
+        if (!args.success) return { error: 'Choose a STEP file, part, and valid mesh tolerance.' };
+        return withFile(args.data, async (panel) => {
+          const { artifact } = panel;
+          if (artifact.format.id !== 'step' || artifact.size > 8 * 1024 * 1024)
+            throw new Error('Open a STEP or STP file up to 8 MiB.');
+          if (!canDownloadArtifact()) throw new Error('This host can’t save a copy.');
+          const { objectId, toleranceMm } = args.data;
+          const mesh = objectId === undefined ? undefined : Number(objectId.slice(7));
+          const context = panel.read().context;
+          if (
+            objectId &&
+            (context?.kind !== 'model' || !context.objects.some(({ id }) => id === objectId))
+          )
+            throw new Error('The selected STEP part is unavailable.');
+          const { exportStepFile } = await import('./viewers/step-file');
+          const bytes = await exportStepFile(artifact, { mesh, toleranceMm }, options?.signal);
+          options?.signal?.throwIfAborted();
+          if (getPanel()?.artifact !== artifact)
+            throw new Error('The open STEP file changed before export.');
+          const name = `${artifact.name.replace(/\.st(?:e)?p$/i, '')}${mesh === undefined ? '' : `-part-${mesh + 1}`}.stl`;
+          await downloadArtifact(name, 'model/stl', bytes);
+          return {
+            status: 'exported',
+            name,
+            size: bytes.byteLength,
+            units: 'mm',
+            triangles: (bytes.byteLength - 84) / 50,
+          };
         });
       },
     },
     {
       name: 'tesseract_stage_file_replacement',
       description:
-        'Stage an externally edited version in the original file’s tab for review and in-place saving. Supply a same-format file in a configured workspace folder or small base64 bytes.',
+        'Stage an externally edited version in the original file’s tab. Writable file replacements autosave after the preview loads. Supply a same-format file in a configured workspace folder or small base64 bytes.',
       inputSchema: z.toJSONSchema(stageReplacementInput),
-      annotations: { readOnlyHint: false },
+      annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {
         const args = stageReplacementInput.safeParse(input);
         if (!args.success) return { error: 'Invalid file replacement.' };
@@ -314,6 +768,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
               return readBytes(source, undefined, false, signal);
             },
             options?.signal,
+            args.data.previewOnly,
           ),
         );
       },
@@ -367,9 +822,12 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
         const args = patchInput.safeParse(input);
         if (!args.success) return { error: 'Invalid file edit.' };
         const { artifactId, revision, offset, expectedBase64, replacementBase64 } = args.data;
-        const artifact = getPanel()?.artifact;
+        const panel = getPanel();
+        const artifact = panel?.artifact;
         if (artifact?.id !== artifactId || artifact.revision !== revision)
           return { error: 'The open file changed. Read it again before saving.' };
+        if (panel?.edits.hasTextDraft())
+          return { error: 'Wait for text changes in the viewer to autosave.' };
         try {
           return await patchHostFile(
             artifact,

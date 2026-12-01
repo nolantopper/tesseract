@@ -86,6 +86,13 @@ export interface ViewerProps {
   onSelect: (selection: Selection) => void;
   onDeselect?: (artifact: Artifact) => void;
   onPreview?: (artifact: Artifact) => void;
+  textEditor?: {
+    dirty: boolean;
+    busy: boolean;
+    setDirty: (dirty: boolean) => void;
+    registerFlush: (flush: (signal: AbortSignal) => Promise<void>) => () => void;
+    save: (bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal, member?: Artifact) => Promise<void>;
+  };
   readAsset?: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   breadcrumbs?: readonly { name: string; navigate?: () => void }[];
   onShareSelection?: (objectId: string) => void;

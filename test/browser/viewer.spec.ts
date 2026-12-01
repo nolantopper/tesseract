@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os';
 import { build } from 'vite';
 import { RESOURCE_URI } from '../../src/server/mcp.js';
 import { viewIdentity, type ViewAction, type ViewIdentity } from '../../src/shared/view.js';
+import { writeObjSolid } from '../../src/client/viewers/obj-solid.js';
+import { readStlMesh } from '../../src/client/viewers/stl-mesh.js';
 
 let client: Client, transport: StdioClientTransport, temp: string;
 test.beforeAll(async () => {
@@ -1078,14 +1080,33 @@ test('folders and ZIP entries can be browsed and previewed', async ({ page }) =>
   await open(page, '.');
   await frame.getByRole('button', { name: 'telemetry.json', exact: true }).click();
   await expect(frame.locator('pre')).toContainText('base_link');
-  await page.setViewportSize({ width: 390, height: 820 });
   await open(page, resolve(temp, 'bundle.zip'));
   const folder = frame.getByRole('button', { name: 'nested', exact: true });
+  const nav = frame.getByRole('navigation', { name: 'Folder location' });
+  const currentCrumb = nav.locator('[aria-current="location"]');
+  const filter = frame.getByRole('searchbox', { name: 'Filter entries' });
+  for (const width of [1200, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    await expect(folder).toBeVisible();
+    await expect(currentCrumb).toHaveText('bundle.zip');
+    const filterBounds = await filter.boundingBox();
+    const rootLabel = await currentCrumb.boundingBox();
+    await expect(currentCrumb).toHaveCSS('font-size', '11px');
+    await folder.click();
+    await expect(currentCrumb).toHaveText('nested');
+    const rootCrumb = nav.getByRole('button', { name: 'bundle.zip', exact: true });
+    await expect(rootCrumb).toHaveCSS('font-size', '11px');
+    await expect(currentCrumb).toHaveCSS('font-size', '11px');
+    expect((await currentCrumb.boundingBox())?.y).toBe(rootLabel?.y);
+    expect(await filter.boundingBox()).toEqual(filterBounds);
+    await rootCrumb.click();
+    await expect(currentCrumb).toHaveText('bundle.zip');
+    expect(await filter.boundingBox()).toEqual(filterBounds);
+  }
   await folder.press('ArrowRight');
-  await expect(frame.getByRole('navigation', { name: 'Folder location' })).toContainText('nested');
+  await expect(nav).toContainText('nested');
   await frame.getByRole('button', { name: 'readme.txt', exact: true }).press('ArrowLeft');
   await expect(folder).toBeFocused();
-  const filter = frame.getByRole('searchbox', { name: 'Filter entries' });
   await filter.fill('missing');
   await expect(frame.getByText('No matching files')).toBeVisible();
   await filter.fill('readme');
@@ -1146,6 +1167,221 @@ async function changeView(identity: ViewIdentity, action: ViewAction) {
   const id = result.structuredContent?.commandId;
   await expect.poll(async () => (await getView(identity))?.lastResult).toMatchObject({ id });
   expect((await getView(identity))?.lastResult).not.toMatchObject({ error: true });
+}
+
+test('Codex zooms, fits, and frames a GLB part in a writable file tab', async ({ page }) => {
+  await mockSiteTools(page);
+  const source = await readFile(resolve('samples/bench-vise.glb'));
+  const frame = await openWritableFixture(page, 'bench-vise.glb', source);
+  const { canvas } = await pickVisiblePart(frame);
+  const selected = (await canvas.getAttribute('data-selected-part'))!;
+  const change = (action: ViewAction) => runSiteTool(frame, 'tesseract_change_view', { action });
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view', { includeImage: true })) as {
+      content: [{ data: string }];
+      structuredContent: {
+        artifactId: string;
+        revision: string;
+        snapshot: { context: { objects: { id: string; name: string }[] } };
+      };
+    };
+  const modelCoverage = async () => {
+    const { content } = await read();
+    return page.evaluate(async (jpeg) => {
+      const image = new Image();
+      image.src = `data:image/jpeg;base64,${jpeg}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      let pixels = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const difference =
+          Math.abs(data[i] - data[0]) +
+          Math.abs(data[i + 1] - data[1]) +
+          Math.abs(data[i + 2] - data[2]);
+        if (difference > 25) pixels++;
+      }
+      return pixels / (image.width * image.height);
+    }, content[0].data);
+  };
+
+  const before = await read();
+  const part = before.structuredContent.snapshot.context.objects.find(
+    ({ id, name }) => id !== selected && ['Fixed jaw', 'Sliding jaw'].includes(name),
+  )!;
+  const fitted = await modelCoverage();
+  expect(fitted).toBeGreaterThan(0.01);
+  expect(await change({ kind: 'zoom_model', direction: 'in', factor: 1.5 })).toMatchObject({
+    message: 'Zoomed in.',
+  });
+  expect(await modelCoverage()).toBeGreaterThan(fitted * 1.4);
+  expect(await change({ kind: 'zoom_model', direction: 'out', factor: 2 })).toMatchObject({
+    message: 'Zoomed out.',
+  });
+  expect(await modelCoverage()).toBeLessThan(fitted * 0.85);
+  expect(await change({ kind: 'focus_model_part', objectId: 'object-9999' })).toHaveProperty(
+    'error',
+  );
+  expect(await change({ kind: 'focus_model_part', objectId: part.id })).toMatchObject({
+    message: `Focused on ${part.name}.`,
+  });
+  await expect(canvas).toHaveAttribute('data-selected-part', selected);
+  await canvas.click();
+  await expect(canvas).toHaveAttribute('data-selected-part', part.id);
+  expect(await change({ kind: 'fit_model' })).toMatchObject({ message: 'Fit the whole model.' });
+  const after = await read();
+  expect(after.structuredContent).toMatchObject({
+    artifactId: before.structuredContent.artifactId,
+    revision: before.structuredContent.revision,
+  });
+  expect(await modelCoverage()).toBeCloseTo(fitted, 2);
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-file', /\S/);
+});
+
+test('a shared GLB view returns the rendered camera changes', async ({ page }) => {
+  const input = { path: 'bench-vise.glb' };
+  const result = await client.callTool({ name: 'artifact_open', arguments: input });
+  const frame = await openEmbedded(page, { input, result, chatContext: true });
+  const { canvas, position } = await pickVisiblePart(frame);
+  const objectId = await canvas.getAttribute('data-selected-part');
+  await canvas.dblclick({ position });
+  const identity = await readPanelReference(page, frame);
+  const before = await getVisualContext(identity);
+  expect(before.image).toBeTruthy();
+  await changeView(identity, { kind: 'zoom_model', direction: 'in' });
+  const zoomed = await getVisualContext(identity);
+  expect(zoomed.image).toBeTruthy();
+  expect(zoomed.image).not.toBe(before.image);
+  await changeView(identity, { kind: 'fit_model' });
+  const fitted = await getVisualContext(identity);
+  expect(fitted.image).toBe(before.image);
+  expect(fitted).toMatchObject({ snapshot: { selected: { parts: [{ objectId }] } } });
+});
+
+test('Codex shows model axes in the corner or at the origin and can hide them', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const source = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stl'),
+  );
+  const input = { file: { name: 'cube.stl', resourceUri: 'host-resource://cube.stl' } };
+  const result = await client.callTool({ name: 'artifact_open_file', arguments: input });
+  const frame = await openEmbedded(page, {
+    input,
+    result,
+    fileResource: {
+      uri: input.file.resourceUri,
+      mimeType: 'application/octet-stream',
+      blob: source.toString('base64'),
+    },
+    fullscreen: true,
+    writeFile: true,
+  });
+  const viewport = frame.getByLabel('3D model viewport');
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const axes = frame.getByRole('img', { name: /^Model axes/ });
+  const read = () => runSiteTool(frame, 'tesseract_read_view');
+  const show = (placement: 'off' | 'corner' | 'origin') =>
+    runSiteTool(frame, 'tesseract_change_view', { action: { kind: 'set_model_axes', placement } });
+  const pixels = () =>
+    axes.evaluate((element: HTMLCanvasElement) => {
+      const { width, height, clientWidth, clientHeight } = element;
+      const { data } = element.getContext('2d')!.getImageData(0, 0, width, height);
+      let left = width;
+      let right = -1;
+      let top = height;
+      let bottom = -1;
+      for (let i = 3; i < data.length; i += 4) {
+        if (!data[i]) continue;
+        const pixel = (i - 3) / 4;
+        const x = pixel % width;
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, Math.floor(pixel / width));
+        bottom = Math.max(bottom, Math.floor(pixel / width));
+      }
+      return {
+        left: (left * clientWidth) / width,
+        right: ((right + 1) * clientWidth) / width,
+        top: (top * clientHeight) / height,
+        bottom: (bottom * clientHeight) / height,
+        width: clientWidth,
+        image: element.toDataURL(),
+      };
+    });
+
+  await expect(axes).toHaveCount(0);
+  expect(await read()).toMatchObject({ snapshot: { context: { axes: 'off' } } });
+  expect(await show('corner')).toMatchObject({ message: expect.stringContaining('top-right') });
+  await expect(axes).toHaveAccessibleName('Model axes in the top-right corner');
+  const corner = await pixels();
+  const viewportBounds = (await viewport.boundingBox())!;
+  const actions = (await frame.getByRole('group', { name: 'Preview actions' }).boundingBox())!;
+  const rightInset = viewportBounds.x + viewportBounds.width - actions.x - actions.width;
+  const bottomInset = viewportBounds.y + viewportBounds.height - actions.y - actions.height;
+  expect(Math.abs(corner.width - corner.right - rightInset)).toBeLessThanOrEqual(1);
+  expect(Math.abs(corner.top - bottomInset)).toBeLessThanOrEqual(1);
+  await viewport.press('1');
+  const frontCorner = await pixels();
+  expect(frontCorner.image).not.toBe(corner.image);
+  expect(Math.abs(frontCorner.width - frontCorner.right - rightInset)).toBeLessThanOrEqual(1);
+  expect(Math.abs(frontCorner.top - bottomInset)).toBeLessThanOrEqual(1);
+
+  expect(await show('origin')).toMatchObject({ message: expect.stringContaining('origin') });
+  await expect(axes).toHaveAccessibleName('Model axes at the origin');
+  const origin = await pixels();
+  expect(origin.left).toBeLessThan(origin.width * 0.6);
+  expect(origin.right).toBeGreaterThan(origin.width / 2);
+  expect(origin.right - origin.left).toBeLessThan(160);
+  expect(origin.bottom).toBeGreaterThan(90);
+  expect(await read()).toMatchObject({ snapshot: { context: { axes: 'origin' } } });
+
+  expect(await show('off')).toMatchObject({ message: 'Hidden model axes.' });
+  await expect(axes).toHaveCount(0);
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-file', /\S/);
+});
+
+for (const model of [
+  'node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stp',
+  'samples/bench-vise.glb',
+  'samples/bracket.obj',
+]) {
+  test(`Codex can show and hide axes on a native .${model.split('.').at(-1)} preview`, async ({
+    page,
+  }) => {
+    await mockSiteTools(page);
+    const frame = await openNativeFixture(page, resolve(model));
+    await expect(frame.locator(readyModel)).toBeVisible();
+    const axes = frame.getByRole('img', { name: /^Model axes/ });
+    const setAxes = (placement: 'corner' | 'origin' | 'off') =>
+      runSiteTool(frame, 'tesseract_change_view', {
+        action: { kind: 'set_model_axes', placement },
+      });
+    const hasAxisPixels = () =>
+      axes.evaluate((canvas: HTMLCanvasElement) =>
+        canvas
+          .getContext('2d')!
+          .getImageData(0, 0, canvas.width, canvas.height)
+          .data.some((value, index) => index % 4 === 3 && value > 0),
+      );
+
+    await expect(axes).toHaveCount(0);
+    expect(await setAxes('corner')).toMatchObject({
+      message: expect.stringContaining('top-right'),
+    });
+    await expect(axes).toHaveAccessibleName('Model axes in the top-right corner');
+    expect(await hasAxisPixels()).toBe(true);
+    expect(await setAxes('origin')).toMatchObject({ message: expect.stringContaining('origin') });
+    await expect(axes).toHaveAccessibleName('Model axes at the origin');
+    expect(await hasAxisPixels()).toBe(true);
+    expect(await setAxes('off')).toMatchObject({ message: 'Hidden model axes.' });
+    await expect(axes).toHaveCount(0);
+  });
 }
 
 test('Codex points at a workcell part and clears it without moving the user selection', async ({
@@ -2032,7 +2268,7 @@ for (const name of ['robot.mcap', 'pyramid.ply'])
     await expect(frame.getByRole('alert')).toHaveCount(0);
   });
 
-test('file registrations cover specialized formats and preserve Codex viewers', async () => {
+test('file registrations cover text and specialized formats while preserving media viewers', async () => {
   const { tools } = await client.listTools();
   const ui = tools.find((tool) => tool.name === 'artifact_open_file')?._meta?.['openai/ui'];
   expect(ui).toMatchObject({
@@ -2072,23 +2308,18 @@ test('file registrations cover specialized formats and preserve Codex viewers', 
           '.world',
           '.mjcf',
           '.dae',
+          '.md',
+          '.html',
+          '.css',
+          '.js',
+          '.xml',
+          '.csv',
         ]),
       },
     ],
   });
   const extensions = (ui as { entrypoints: { extensions: string[] }[] }).entrypoints[0].extensions;
-  for (const extension of [
-    '.xml',
-    '.stl',
-    '.mp4',
-    '.webm',
-    '.ogv',
-    '.mp3',
-    '.png',
-    '.pdf',
-    '.md',
-    '.csv',
-  ]) {
+  for (const extension of ['.stl', '.mp4', '.webm', '.ogv', '.mp3', '.png', '.pdf']) {
     expect(extensions).not.toContain(extension);
   }
 });
@@ -2754,6 +2985,42 @@ function runSiteTool(frame: FrameLocator, name: string, args: object = {}) {
   );
 }
 
+function runPreviewTool(frame: FrameLocator, name: string, args: object) {
+  return runSiteTool(frame, name, { ...args, previewOnly: true });
+}
+
+async function autosaveAgentFileEdit(frame: FrameLocator, action: object) {
+  const viewport = frame.getByRole('region', { name: 'Artifact preview' });
+  const bounds = await viewport.boundingBox();
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      editing: { draft?: string };
+    };
+  const { artifactId, revision } = await read();
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', { artifactId, revision, action }),
+  ).toMatchObject({ status: 'staged', autoSave: true });
+  await expect
+    .poll(
+      async () => {
+        const view = await read();
+        return (
+          view &&
+          (view.artifactId !== artifactId || view.revision !== revision) &&
+          !view.editing.draft
+        );
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+  const status = frame.getByRole('group', { name: 'Autosave file edit' }).getByRole('status');
+  await expect(status).toHaveText('Saved', { timeout: 20_000 });
+  expect(await viewport.boundingBox()).toEqual(bounds);
+  await expect(frame.getByRole('button', { name: /^(Save|Discard)$/ })).toHaveCount(0);
+}
+
 test('WebMCP reads and arranges the open MCAP without a chat attachment', async ({ page }) => {
   await mockSiteTools(page);
   const dreamtac = resolve('samples/external/dreamtac-cut-banana-episode-017.mcap');
@@ -2821,7 +3088,8 @@ test('WebMCP reads and arranges the open MCAP without a chat attachment', async 
   await expect(frame.getByLabel('View reference')).toHaveCount(0);
 });
 
-test('renames a ZIP entry in place and reopens its original contents', async ({ page }) => {
+test('an agent renames a ZIP entry and preserves its original contents', async ({ page }) => {
+  await mockSiteTools(page);
   const input = { file: { name: 'bundle.zip', resourceUri: 'host-resource://writable-zip' } };
   const source = zipSync({ 'readme.txt': strToU8('archive contents') });
   const result = await client.callTool({ name: 'artifact_open_file', arguments: input });
@@ -2836,10 +3104,18 @@ test('renames a ZIP entry in place and reopens its original contents', async ({ 
     writeFile: true,
     resourceUpdates: true,
   });
-  await frame.getByRole('button', { name: 'readme.txt', exact: true }).click();
-  await frame.getByRole('button', { name: 'Rename archive entry' }).click();
-  await frame.getByRole('textbox', { name: 'Rename archive entry' }).fill('renamed.txt');
-  await frame.getByRole('button', { name: 'Save', exact: true }).click();
+  const entry = frame.getByRole('button', { name: 'readme.txt', exact: true });
+  await entry.click();
+  await expect(frame.getByRole('textbox', { name: 'File text' })).toHaveValue('archive contents');
+  await expect(frame.getByRole('button', { name: /Rename archive entry|Edit text/ })).toHaveCount(
+    0,
+  );
+  await entry.press('ArrowLeft');
+  await autosaveAgentFileEdit(frame, {
+    kind: 'rename_archive_entry',
+    path: 'readme.txt',
+    name: 'renamed.txt',
+  });
   await expect(page.locator('html')).toHaveAttribute('data-saved-file', /\S/);
   const saved = Buffer.from(
     (await page.locator('html').getAttribute('data-saved-file'))!,
@@ -2911,25 +3187,17 @@ test('renames an MCAP topic through Codex without inline edit controls', async (
     };
   await expect(frame.getByRole('button', { name: '/joint_states', exact: true })).toBeVisible();
   await expect(frame.getByRole('button', { name: /^Rename / })).toHaveCount(0);
-  const { artifactId, revision, snapshot } = await read();
+  const { snapshot } = await read();
   const topic = snapshot.recording.topics.find(({ name }) => name === '/joint_states');
   expect(topic).toBeDefined();
 
   const name = '/arm/joint_states';
-  expect(
-    await runSiteTool(frame, 'tesseract_stage_file_edit', {
-      artifactId,
-      revision,
-      action: { kind: 'rename_recording_channel', channelId: topic!.id, name },
-    }),
-  ).toMatchObject({ status: 'staged' });
-  const renamed = frame.getByRole('button', { name, exact: true });
-  await expect(renamed).toBeVisible();
-  const draft = await read();
-  await runSiteTool(frame, 'tesseract_finish_file_edit', {
-    artifactId: draft.artifactId,
-    revision: draft.revision,
+  await autosaveAgentFileEdit(frame, {
+    kind: 'rename_recording_channel',
+    channelId: topic!.id,
+    name,
   });
+  const renamed = frame.getByRole('button', { name, exact: true });
   await expect(page.locator('html')).toHaveAttribute('data-saved-file', /\S/);
   await expect(frame.getByRole('group', { name: 'Review file edit' })).toHaveCount(0);
   await expect(renamed).toBeVisible();
@@ -3242,7 +3510,7 @@ for (const [name, label] of [
   });
 }
 
-async function openWritableFixture(page: Page, name: string, source: Buffer) {
+async function openWritableFixture(page: Page, name: string, source: Buffer, download = false) {
   const input = { file: { name, resourceUri: `host-resource://${name}` } };
   const result = await client.callTool({ name: 'artifact_open_file', arguments: input });
   expect(result.isError).toBeFalsy();
@@ -3255,36 +3523,201 @@ async function openWritableFixture(page: Page, name: string, source: Buffer) {
       blob: source.toString('base64'),
     },
     writeFile: true,
+    download,
   });
 }
 
-test('edits a SQLite cell and reads the changed row from the saved database', async ({ page }) => {
+test('Markdown autosave preserves text through a conflict and keeps its source encoding', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const frame = await openWritableFixture(page, 'README.md', Buffer.from('\uFEFF# Title\r\n'));
+  const editor = frame.getByRole('textbox', { name: 'File text' });
+  const host = page.locator('html');
+  await expect(editor).toHaveValue('# Title\n');
+  await expect(frame.getByRole('button', { name: 'Edit text' })).toHaveCount(0);
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  await host.evaluate((element) => {
+    element.dataset.forceConflict = 'true';
+  });
+  await editor.fill('# Revised\nSecond line\n');
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'replace_text', text: 'An agent edit' },
+    }),
+  ).toMatchObject({ error: expect.stringContaining('text changes') });
+  await expect(frame.getByRole('alert')).toContainText('The file changed');
+  await expect(editor).toHaveValue('# Revised\nSecond line\n');
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+  await host.evaluate((element) => {
+    delete element.dataset.forceConflict;
+  });
+  await frame.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(host).toHaveAttribute(
+    'data-saved-file',
+    Buffer.from('\uFEFF# Revised\r\nSecond line\r\n').toString('base64'),
+  );
+  await expect(editor).toHaveValue('# Revised\nSecond line\n');
+  await expect(frame.getByRole('status').filter({ hasText: /^Saved$/ })).toBeVisible();
+  await expect(frame.getByRole('button', { name: /^(Save|Discard)$/ })).toHaveCount(0);
+});
+
+test('a real text revision conflict keeps the draft available to export', async ({ page }) => {
+  const frame = await openWritableFixture(page, 'note.txt', Buffer.from('Original'), true);
+  const host = page.locator('html');
+  const editor = frame.getByRole('textbox', { name: 'File text' });
+  await expect(editor).toHaveValue('Original');
+  const external = Buffer.from('External change').toString('base64');
+  await host.evaluate((element, blob) => (element.dataset.externalBeforeWrite = blob), external);
+  await editor.fill('My draft');
+  await expect(frame.getByRole('alert')).toContainText('The file changed');
+  await expect(editor).toHaveValue('My draft');
+  await expect(frame.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await frame.getByRole('button', { name: 'Save copy', exact: true }).click();
+  await expect(host).toHaveAttribute('data-download', /\S/);
+  const contents = JSON.parse((await host.getAttribute('data-download'))!);
+  expect(contents[0].resource.blob).toBe(Buffer.from('My draft').toString('base64'));
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+  await frame.getByRole('button', { name: 'Revert unsaved changes' }).click();
+  await expect(editor).toHaveValue('External change');
+});
+
+test('graceful panel teardown flushes text still waiting for autosave', async ({ page }) => {
+  const frame = await openWritableFixture(page, 'note.txt', Buffer.from('Original'));
+  const editor = frame.getByRole('textbox', { name: 'File text' });
+  await editor.fill('Pending');
+  await expect(frame.getByRole('status').filter({ hasText: /^Changes pending/ })).toBeVisible();
+  await page.evaluate(() =>
+    (window as Window & { closeArtifact: () => Promise<void> }).closeArtifact(),
+  );
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-saved-file',
+    Buffer.from('Pending').toString('base64'),
+  );
+  await expect(page.locator('#app')).toHaveCount(0);
+});
+
+test('graceful panel teardown finishes a queued text write after the active write', async ({
+  page,
+}) => {
+  const frame = await openWritableFixture(page, 'note.txt', Buffer.from('Original'));
+  const editor = frame.getByRole('textbox', { name: 'File text' });
+  const host = page.locator('html');
+  await host.evaluate((element) => (element.dataset.writeDelay = '500'));
+  await editor.fill('First');
+  await expect(host).toHaveAttribute('data-saving-file', 'true');
+  await editor.fill('Second');
+  await page.evaluate(() => window.closeArtifact());
+  await expect(host).toHaveAttribute('data-saved-file', Buffer.from('Second').toString('base64'));
+  await expect(page.locator('#app')).toHaveCount(0);
+});
+
+test('text autosave keeps the editor size and caret while queuing a second write', async ({
+  page,
+}) => {
+  const frame = await openWritableFixture(page, 'note.txt', Buffer.from('Original'));
+  const host = page.locator('html');
+  const editor = frame.getByRole('textbox', { name: 'File text' });
+  const status = frame.locator('.text-view-editable').getByRole('status');
+  await expect(editor).toHaveValue('Original');
+  const bounds = await editor.boundingBox();
+  await host.evaluate((element) => {
+    element.dataset.writeDelay = '500';
+  });
+  await editor.fill('First');
+  expect(await editor.boundingBox()).toEqual(bounds);
+  await expect(host).toHaveAttribute('data-saving-file', 'true');
+  expect(await editor.boundingBox()).toEqual(bounds);
+  await editor.fill('Second');
+  await editor.press('ArrowLeft');
+  await expect(host).toHaveAttribute('data-saved-file', Buffer.from('First').toString('base64'));
+  await expect(host).toHaveAttribute('data-saved-file', Buffer.from('Second').toString('base64'));
+  await expect(status).toHaveText('Saved');
+  expect(await editor.boundingBox()).toEqual(bounds);
+  await expect(editor).toBeFocused();
+  await expect
+    .poll(() => editor.evaluate((element: HTMLTextAreaElement) => element.selectionStart))
+    .toBe(5);
+});
+
+for (const [name, original, changed] of [
+  ['index.html', '<p>Hello</p>\n', '<p>Edited</p>\n'],
+  ['styles.css', '', 'p { color: red; }\n'],
+  ['script.js', 'const count = 1;\n', 'const count = 2;\n'],
+]) {
+  test(`a writable ${name} opens as editable source`, async ({ page }) => {
+    const frame = await openWritableFixture(page, name, Buffer.from(original));
+    const editor = frame.getByRole('textbox', { name: 'File text' });
+    await expect(editor).toHaveValue(original);
+    await editor.fill(changed);
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-saved-file',
+      Buffer.from(changed).toString('base64'),
+    );
+  });
+}
+
+test('typing in a ZIP member saves that entry and keeps it open', async ({ page }) => {
+  const source = zipSync({
+    'site/index.html': strToU8('<p>Hello</p>\n'),
+    'site/styles.css': strToU8('p { color: red; }\n'),
+  });
+  const frame = await openWritableFixture(page, 'site.zip', Buffer.from(source));
+  await frame.getByRole('button', { name: 'site', exact: true }).click();
+  const entry = frame.getByRole('button', { name: 'index.html', exact: true });
+  await entry.click();
+  const editor = frame.getByRole('textbox', { name: 'File text' });
+  await expect(editor).toHaveValue('<p>Hello</p>\n');
+  await editor.fill('<p>Updated</p>\n');
+  const sibling = frame.getByRole('button', { name: 'styles.css', exact: true });
+  await expect(sibling).toBeDisabled();
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-file', /\S/);
+  const host = page.locator('html');
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const entries = unzipSync(Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64'));
+  expect(entries).toEqual({
+    'site/index.html': strToU8('<p>Updated</p>\n'),
+    'site/styles.css': strToU8('p { color: red; }\n'),
+  });
+  await expect(entry).toHaveAttribute('aria-pressed', 'true');
+  await expect(editor).toHaveValue('<p>Updated</p>\n');
+  await expect(sibling).toBeEnabled();
+  await expect(editor).toBeFocused();
+  await editor.fill('<p>Updated again</p>\n');
+  await expect
+    .poll(async () => {
+      const saved = (await host.getAttribute('data-saved-file'))!;
+      return unzipSync(Buffer.from(saved, 'base64'))['site/index.html'];
+    })
+    .toEqual(strToU8('<p>Updated again</p>\n'));
+  await expect(editor).toBeFocused();
+});
+
+test('an agent edits a SQLite cell and reads the changed row from the saved database', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
   const source = await readFile(resolve('test/fixtures/structured/rows.sqlite'));
   const frame = await openWritableFixture(page, 'rows.sqlite', source);
   const table = frame.getByLabel('Table', { exact: true });
   await table.selectOption('samples');
   await frame.getByRole('row').filter({ hasText: 'sample-0' }).click();
-  await frame.getByRole('button', { name: 'Edit cell' }).click();
-  await frame.getByLabel('Column', { exact: true }).selectOption({ label: 'name' });
-  await frame.getByRole('textbox', { name: 'Cell value', exact: true }).fill('changed sample');
-  await frame.getByRole('button', { name: 'Save file' }).click();
+  await expect(frame.getByRole('button', { name: 'Edit cell' })).toHaveCount(0);
+  await autosaveAgentFileEdit(frame, {
+    kind: 'set_table_cell',
+    table: 'samples',
+    rowId: '1',
+    column: 'name',
+    value: 'changed sample',
+  });
   await expect(page.locator('html')).toHaveAttribute('data-saved-file', /\S/);
   await table.selectOption('samples');
   await expect(frame.getByRole('row').filter({ hasText: 'changed sample' })).toBeVisible();
-});
-
-test('renames a GeoJSON feature in its open file', async ({ page }) => {
-  const source = await readFile(resolve('test/fixtures/structured/tracks.geojson'));
-  const frame = await openWritableFixture(page, 'tracks.geojson', source);
-  await frame.getByLabel('Map feature').selectOption({ label: 'Downtown route' });
-  await frame.getByRole('button', { name: 'Rename feature' }).click();
-  const name = frame.getByRole('textbox', { name: 'Feature name', exact: true });
-  await name.fill('Central route');
-  await name.press('Enter');
-  await expect(page.locator('html')).toHaveAttribute('data-saved-file', /\S/);
-  await expect(
-    frame.getByLabel('Map feature').locator('option').filter({ hasText: 'Central route' }),
-  ).toHaveCount(1);
 });
 
 test('an agent stages a map edit and can preview a general replacement before saving', async ({
@@ -3295,6 +3728,7 @@ test('an agent stages a map edit and can preview a general replacement before sa
   const frame = await openWritableFixture(page, 'tracks.geojson', source);
   const mapFeature = frame.getByRole('combobox', { name: 'Map feature' });
   await mapFeature.selectOption({ label: 'Downtown route' });
+  await expect(frame.getByRole('button', { name: 'Rename feature' })).toHaveCount(0);
   const featureId = await mapFeature.inputValue();
   const original = (await runSiteTool(frame, 'tesseract_read_view')) as {
     artifactId: string;
@@ -3308,7 +3742,7 @@ test('an agent stages a map edit and can preview a general replacement before sa
     },
   });
   expect(
-    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+    await runPreviewTool(frame, 'tesseract_stage_file_edit', {
       artifactId,
       revision,
       action: { kind: 'rename_map_feature', featureId, name: 'Agent route' },
@@ -3330,7 +3764,7 @@ test('an agent stages a map edit and can preview a general replacement before sa
   const path = resolve(temp, 'replacement.geojson');
   await writeFile(path, replacement);
   expect(
-    await runSiteTool(frame, 'tesseract_stage_file_replacement', {
+    await runPreviewTool(frame, 'tesseract_stage_file_replacement', {
       artifactId,
       revision,
       replacement: { path },
@@ -3361,6 +3795,13 @@ test('an agent stages a map edit and can preview a general replacement before sa
   await expect(mapFeature.locator('option').filter({ hasText: 'Replacement route' })).toHaveCount(
     1,
   );
+  await mapFeature.selectOption({ label: 'Replacement route' });
+  await autosaveAgentFileEdit(frame, {
+    kind: 'rename_map_feature',
+    featureId: await mapFeature.inputValue(),
+    name: 'Autosaved route',
+  });
+  await expect(mapFeature.locator('option').filter({ hasText: 'Autosaved route' })).toHaveCount(1);
 });
 
 test('an archive entry draft can be discarded back to the same entry', async ({ page }) => {
@@ -3496,13 +3937,19 @@ test('an agent saves the selected STEP face color without replacing the CAD geom
     artifactId: string;
     revision: string;
   };
-  expect(
-    await runSiteTool(frame, 'tesseract_edit_model', {
-      artifactId,
-      revision,
-      action: { kind: 'set_face_color', objectId, faceIndex: Number(face), color: '#ff0000' },
-    }),
-  ).toMatchObject({ message: `Saved face ${Number(face) + 1} color.` });
+  const bounds = await canvas.boundingBox();
+  const status = frame.getByRole('group', { name: 'Autosave file edit' }).getByRole('status');
+  await host.evaluate((element) => {
+    element.dataset.writeDelay = '800';
+  });
+  const save = runSiteTool(frame, 'tesseract_edit_model', {
+    artifactId,
+    revision,
+    action: { kind: 'set_face_color', objectId, faceIndex: Number(face), color: '#ff0000' },
+  });
+  await expect(status).toHaveText('Saving…');
+  expect(await canvas.boundingBox()).toEqual(bounds);
+  expect(await save).toMatchObject({ message: `Saved face ${Number(face) + 1} color.` });
   await expect(host).toHaveAttribute('data-saved-file', /\S/);
   const output = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64').toString();
   expect(/COLOUR_RGB\('',1\.0+,0\.0+,0\.0+\)/.test(output)).toBe(true);
@@ -3520,6 +3967,8 @@ test('an agent saves the selected STEP face color without replacing the CAD geom
     )
     .not.toBe(revision);
   await expect(frame.locator(readyModel)).toBeVisible();
+  await expect(status).toHaveText('Saved');
+  expect(await canvas.boundingBox()).toEqual(bounds);
   await expect(host).toHaveAttribute('data-parser-reads', parserReads!);
 });
 
@@ -3561,14 +4010,13 @@ test('Codex can change an SVG background from chat without a viewer color picker
     .toEqual([34, 68, 102, 255]);
 });
 
-test('rotating a writable STL visually saves vertices and leaves the facet data intact', async ({
-  page,
-}) => {
+test('an agent rotates and saves a writable STL with its facet data intact', async ({ page }) => {
+  await mockSiteTools(page);
   const original = await readFile(resolve('samples/bracket.stl'));
   const frame = await openWritableFixture(page, 'bracket.stl', original);
   await expect(frame.locator(readyModel)).toBeVisible();
-  await frame.getByRole('button', { name: 'Edit model' }).click();
-  await frame.getByRole('button', { name: 'Rotate 90°' }).click();
+  await expect(frame.getByRole('button', { name: 'Edit model' })).toHaveCount(0);
+  await autosaveAgentFileEdit(frame, { kind: 'rotate_geometry', axis: 'y' });
   const host = page.locator('html');
   await expect(host).toHaveAttribute('data-saved-file', /\S/);
   const output = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
@@ -3581,7 +4029,8 @@ test('rotating a writable STL visually saves vertices and leaves the facet data 
   await expect(frame.locator(readyModel)).toBeVisible();
 });
 
-test('a native Radiance exposure edit previews and writes the same HDR file', async ({ page }) => {
+test('an agent autosaves a Radiance exposure edit in the same HDR file', async ({ page }) => {
+  await mockSiteTools(page);
   const source = await readFile(resolve('test/fixtures/raster/sample.hdr'));
   const frame = await openWritableFixture(page, 'sample.hdr', source);
   const canvas = frame.getByRole('button', { name: 'Composite preview' });
@@ -3591,34 +4040,34 @@ test('a native Radiance exposure edit previews and writes the same HDR file', as
       Array.from(node.getContext('2d')!.getImageData(0, 0, 1, 1).data),
     );
   const original = await readPixel();
-  await frame.getByRole('button', { name: 'Darken', exact: true }).click();
+  await expect(frame.getByRole('button', { name: 'Darken', exact: true })).toHaveCount(0);
+  await autosaveAgentFileEdit(frame, { kind: 'darken_image' });
   await expect.poll(readPixel).not.toEqual(original);
-  const preview = await readPixel();
-  await frame.getByRole('button', { name: 'Save changes' }).click();
   const host = page.locator('html');
   await expect(host).toHaveAttribute('data-saved-file', /\S/);
   const edited = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
   expect(edited.length).toBe(source.length);
   expect(edited[48]).toBe(source[48] - 1);
-  await expect(frame.getByRole('button', { name: 'Darken', exact: true })).toBeVisible();
-  await expect.poll(readPixel).toEqual(preview);
 });
 
-test('a native FLAC trim reopens audio with a shorter duration', async ({ page }) => {
+test('an agent trims a FLAC and saves audio with a shorter duration', async ({ page }) => {
+  await mockSiteTools(page);
   const source = await readFile(resolve('test/fixtures/media/sample.flac'));
   const frame = await openWritableFixture(page, 'sample.flac', source);
-  const audio = frame.locator('audio');
+  const audio = frame.locator('audio:visible');
   const getDuration = () => audio.evaluate((element: HTMLAudioElement) => element.duration);
-  await frame.getByRole('button', { name: 'Trim', exact: true }).click();
+  await expect.poll(getDuration).toBeGreaterThan(0);
+  await expect(frame.getByRole('button', { name: 'Trim', exact: true })).toHaveCount(0);
   const duration = await getDuration();
-  const end = frame.getByRole('slider', { name: 'End time' });
-  await end.fill(String(duration * 0.65));
-  await frame.getByRole('button', { name: 'Save trim', exact: true }).click();
+  await autosaveAgentFileEdit(frame, {
+    kind: 'trim_media',
+    start: 0,
+    end: duration * 0.65,
+  });
   const host = page.locator('html');
   await expect(host).toHaveAttribute('data-saved-file', /\S/);
   const edited = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
   expect(edited.subarray(0, 4).toString()).toBe('fLaC');
-  await expect(frame.getByRole('button', { name: 'Trim', exact: true })).toBeVisible();
   await expect.poll(getDuration).toBeLessThan(duration);
 });
 
@@ -3643,7 +4092,7 @@ test('an agent previews, discards, and saves a batched bench vise edit', async (
     const jaw = snapshot.context.objects.find(({ name }) => name === 'Fixed jaw');
     expect(jaw).toMatchObject({ node: 1, primitive: 0 });
     expect(
-      await runSiteTool(frame, 'tesseract_stage_gltf_edit', {
+      await runPreviewTool(frame, 'tesseract_stage_gltf_edit', {
         artifactId,
         revision,
         edits: [
@@ -3661,6 +4110,13 @@ test('an agent previews, discards, and saves a batched bench vise edit', async (
   };
 
   await stageJawCopy();
+  await frame.getByRole('main').evaluate((element) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['Other file'], 'other.txt'));
+    element.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
+  });
+  await expect(frame.getByRole('alert')).toContainText('Finish or discard the open edit');
+  await expect(draft).toBeVisible();
   await draft.getByRole('button', { name: 'Discard' }).click();
   await expect(draft).toHaveCount(0);
   await expect(frame.locator(readyModel)).toBeVisible();
@@ -3683,6 +4139,108 @@ test('an agent previews, discards, and saves a batched bench vise edit', async (
   await expect
     .poll(async () => (await readPanel()).snapshot.context.objects)
     .toContainEqual(expect.objectContaining({ name: 'Blue jaw', node: 4, color: '#0066ff' }));
+});
+
+test('an indexed model without a write grant keeps its draft exportable', async ({ page }) => {
+  await mockSiteTools(page);
+  const path = resolve('samples/bracket.stl');
+  const source = await readFile(path);
+  const uri = 'host-resource://bracket.stl';
+  const input = { file: { name: 'bracket.stl', resourceUri: uri } };
+  const result = await client.callTool({ name: 'artifact_open_file', arguments: input });
+  const frame = await openEmbedded(page, {
+    input,
+    result,
+    boundFilePath: path,
+    fileResource: { uri, mimeType: 'model/stl', blob: source.toString('base64') },
+    download: true,
+  });
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const view = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+    editing: { canSave: boolean };
+  };
+  expect(view.editing.canSave).toBe(false);
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId: view.artifactId,
+      revision: view.revision,
+      action: { kind: 'rotate_geometry', axis: 'y' },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  const review = frame.getByRole('group', { name: 'Review file edit' });
+  await expect(review.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await review.getByRole('button', { name: 'Save copy' }).click();
+  const host = page.locator('html');
+  await expect(host).toHaveAttribute('data-download', /\S/);
+  const contents = JSON.parse((await host.getAttribute('data-download'))!);
+  expect(contents[0].resource.blob).not.toBe(source.toString('base64'));
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+});
+
+test('an indexed model confirms its write grant when a direct edit is requested', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const path = resolve('samples/bracket.stl');
+  const source = await readFile(path);
+  const uri = 'host-resource://bracket.stl';
+  const input = { file: { name: 'bracket.stl', resourceUri: uri } };
+  const result = await client.callTool({ name: 'artifact_open_file', arguments: input });
+  const frame = await openEmbedded(page, {
+    input,
+    result,
+    boundFilePath: path,
+    fileResource: { uri, mimeType: 'model/stl', blob: source.toString('base64') },
+    writeFile: true,
+  });
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const host = page.locator('html');
+  await expect(host).not.toHaveAttribute('data-file-reads', /\S/);
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_edit_model', {
+      artifactId,
+      revision,
+      action: { kind: 'rotate_model', axis: 'y' },
+    }),
+  ).toMatchObject({ message: /Saved 90° rotation/ });
+  await expect(host).toHaveAttribute('data-file-reads', '1');
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+});
+
+test('a model autosave revision conflict keeps Save copy available', async ({ page }) => {
+  await mockSiteTools(page);
+  const original = await readFile(resolve('samples/bracket.stl'));
+  const frame = await openWritableFixture(page, 'bracket.stl', original, true);
+  const host = page.locator('html');
+  await expect(frame.locator(readyModel)).toBeVisible();
+  await host.evaluate(
+    (element, blob) => (element.dataset.externalBeforeWrite = blob),
+    original.toString('base64'),
+  );
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'rotate_geometry', axis: 'y' },
+    }),
+  ).toMatchObject({ status: 'staged', autoSave: true });
+  const controls = frame.getByRole('group', { name: 'Autosave file edit' });
+  await expect(controls.getByRole('alert')).toContainText('The file changed');
+  await expect(controls.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+  await controls.getByRole('button', { name: 'Save copy' }).click();
+  await expect(host).toHaveAttribute('data-download', /\S/);
+  await expect(controls.getByRole('alert')).toContainText('The file changed');
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
 });
 
 for (const [name, part, primPath] of [
@@ -3715,7 +4273,7 @@ for (const [name, part, primPath] of [
       .toContainEqual(expect.objectContaining({ name: part, usdPrimPath: primPath }));
     const { artifactId, revision, editing } = await read();
     expect(editing.fileActions).toContain('edit_usd_prim');
-    const result = await runSiteTool(frame, 'tesseract_stage_file_edit', {
+    const result = await runPreviewTool(frame, 'tesseract_stage_file_edit', {
       artifactId,
       revision,
       action: { kind: 'edit_usd_prim', primPath, translation: [1, 0, 0], visible: false },
@@ -3742,33 +4300,389 @@ for (const [name, part, primPath] of [
   });
 }
 
-test('Codex stages and saves a scaled and translated STL', async ({ page }) => {
+test('model autosave keeps the original file when the edited preview fails', async ({ page }) => {
   await mockSiteTools(page);
   const original = await readFile(resolve('samples/bracket.stl'));
   const frame = await openWritableFixture(page, 'bracket.stl', original);
   await expect(frame.locator(readyModel)).toBeVisible();
+  const viewport = frame.getByRole('region', { name: 'Artifact preview' });
+  const bounds = await viewport.boundingBox();
   const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
     artifactId: string;
     revision: string;
   };
+  const base64 = Buffer.from('solid broken\nendsolid broken\n').toString('base64');
   expect(
-    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+    await runSiteTool(frame, 'tesseract_stage_file_replacement', {
       artifactId,
       revision,
-      action: { kind: 'transform_stl', scale: 2, translation: [7, 0, 0] },
+      replacement: { base64 },
+    }),
+  ).toMatchObject({ status: 'staged', autoSave: true });
+  const controls = frame.getByRole('group', { name: 'Autosave file edit' });
+  await expect(controls.getByRole('status')).toHaveText('Edited preview failed');
+  expect(await viewport.boundingBox()).toEqual(bounds);
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-file', /\S/);
+  await controls.getByRole('button', { name: 'Close preview' }).click();
+  await expect(frame.locator(readyModel)).toBeVisible();
+  expect(await runSiteTool(frame, 'tesseract_read_view')).toMatchObject({ artifactId, revision });
+});
+
+test('autosave waits for replacement media to load before writing', async ({ page }) => {
+  await mockSiteTools(page);
+  const frame = await openWritableFixture(
+    page,
+    'sample.flac',
+    await readFile(resolve('test/fixtures/media/sample.flac')),
+  );
+  const audio = frame.locator('audio:visible');
+  const duration = () => audio.evaluate((node: HTMLAudioElement) => node.duration);
+  await expect.poll(duration).toBeGreaterThan(0);
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  const base64 = Buffer.from('fLaC').toString('base64');
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_replacement', {
+      artifactId,
+      revision,
+      replacement: { base64 },
+    }),
+  ).toMatchObject({ status: 'staged', autoSave: true });
+  const status = frame.getByRole('group', { name: 'Autosave file edit' }).getByRole('status');
+  await expect(status).toHaveText('Edited preview failed');
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-file', /\S/);
+  await frame.getByRole('button', { name: 'Close preview' }).click();
+  await expect.poll(duration).toBeGreaterThan(0);
+});
+
+for (const { name, source, action, verifySaved } of [
+  {
+    name: 'bracket.stl',
+    source: 'samples/bracket.stl',
+    action: { kind: 'transform_stl', scale: 2, translation: [7, 0, 0] },
+    verifySaved: (edited: Buffer, original: Buffer) => {
+      expect(edited.readFloatLE(96)).toBeCloseTo(original.readFloatLE(96) * 2 + 7);
+      expect(edited.subarray(84, 96)).toEqual(original.subarray(84, 96));
+    },
+  },
+  {
+    name: 'cube.stp',
+    source: 'node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stp',
+    action: { kind: 'rename_step_product', name: 'Autosaved cube' },
+    verifySaved: (edited: Buffer) =>
+      expect(edited.toString()).toContain("PRODUCT('Cube 10x10','Autosaved cube'"),
+  },
+  {
+    name: 'bracket.obj',
+    source: 'samples/bracket.obj',
+    action: { kind: 'transform_obj', translation: [2, 3, 4] },
+    verifySaved: (edited: Buffer) =>
+      expect(edited.toString()).toMatch(/^v 3\.850000023841858 3 4$/m),
+  },
+]) {
+  test(`Codex autosaves ${name} without resizing the viewport`, async ({ page }) => {
+    await mockSiteTools(page);
+    const original = await readFile(resolve(source));
+    const frame = await openWritableFixture(page, name, original);
+    const canvas = frame.locator(readyModel);
+    await expect(canvas).toBeVisible();
+    const bounds = await canvas.boundingBox();
+    const host = page.locator('html');
+    await host.evaluate((element) => {
+      element.dataset.writeDelay = '800';
+    });
+    const read = async () =>
+      (await runSiteTool(frame, 'tesseract_read_view')) as {
+        artifactId: string;
+        revision: string;
+        editing: { draft?: string };
+      };
+    const { artifactId, revision } = await read();
+    expect(
+      await runSiteTool(frame, 'tesseract_stage_file_edit', { artifactId, revision, action }),
+    ).toMatchObject({ status: 'staged', autoSave: true });
+    const status = frame.getByRole('group', { name: 'Autosave file edit' }).getByRole('status');
+    await expect(status).toHaveText('Saving…');
+    expect(await canvas.boundingBox()).toEqual(bounds);
+    await expect(frame.getByRole('button', { name: /^(Save|Discard)$/ })).toHaveCount(0);
+    await expect(host).toHaveAttribute('data-saved-file', /\S/);
+    verifySaved(Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64'), original);
+    await expect
+      .poll(async () => {
+        const view = await read();
+        return Boolean(view?.artifactId && view.artifactId !== artifactId && !view.editing?.draft);
+      })
+      .toBe(true);
+    await expect(canvas).toBeVisible();
+    await expect(status).toHaveText('Saved');
+    expect(await canvas.boundingBox()).toEqual(bounds);
+  });
+}
+
+test('Codex drills an STL from the existing face selection and saves the draft', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const original = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stl'),
+  );
+  const frame = await openWritableFixture(page, 'cube.stl', original);
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      snapshot: { selected?: { parts?: { localCoordinates?: [number, number, number] }[] } };
+    };
+  const drill = async () => {
+    const { artifactId, revision } = await read();
+    return runPreviewTool(frame, 'tesseract_stage_stl_drill', {
+      artifactId,
+      revision,
+      diameter: 4,
+      depth: 12,
+    });
+  };
+  const pick = async (canvas: Locator, x: number) => {
+    const bounds = (await canvas.boundingBox())!;
+    await canvas.click({
+      position: { x: bounds.width * x, y: bounds.height / 2 },
+      modifiers: ['Alt'],
+    });
+  };
+  const draft = frame.getByRole('group', { name: 'Review file edit' });
+  const host = page.locator('html');
+  const canvas = await frontView(frame);
+  await expect(frame.getByRole('button', { name: /drill/i })).toHaveCount(0);
+  expect(await drill()).toMatchObject({ error: expect.stringMatching(/click/i) });
+  await pick(canvas, 0.46);
+  await expect(canvas).toHaveAttribute('data-selected-part', /^object-\d+\/(planar|triangle)\//);
+  const face = (await canvas.getAttribute('data-selected-part'))!;
+  const point = async () => (await read()).snapshot.selected?.parts?.[0]?.localCoordinates;
+  const firstPoint = await point();
+  expect(firstPoint).toHaveLength(3);
+  await pick(canvas, 0.48);
+  await expect(canvas).toHaveAttribute('data-selected-part', face);
+  const nextPoint = await point();
+  expect(nextPoint).toHaveLength(3);
+  expect(nextPoint).not.toEqual(firstPoint);
+  expect(await drill()).toMatchObject({ status: 'staged', name: 'cube.stl' });
+
+  await expect(draft.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+  const preview = await frontView(frame);
+  await pick(preview, 0.48);
+  await expect(preview).not.toHaveAttribute('data-selected-part', /.+/);
+  await pick(preview, 0.58);
+  await expect(preview).toHaveAttribute('data-selected-part', /^object-/);
+
+  const { artifactId, revision } = await read();
+  await runSiteTool(frame, 'tesseract_finish_file_edit', { artifactId, revision });
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const saved = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
+  expect(saved.readUInt32LE(80)).toBeGreaterThan(original.readUInt32LE(80));
+  expect(saved.length).toBe(84 + saved.readUInt32LE(80) * 50);
+  await expect(draft).toHaveCount(0);
+  const savedPreview = await frontView(frame);
+  await pick(savedPreview, 0.48);
+  await expect(savedPreview).not.toHaveAttribute('data-selected-part', /.+/);
+});
+
+test('Codex chains an STL plane trim and primitive addition without viewport actions', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const original = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stl'),
+  );
+  const frame = await openWritableFixture(page, 'cube.stl', original);
+  type Point = [number, number, number];
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      snapshot: { context: { stlBounds?: { min: Point; max: Point } } };
+    };
+  const bounds = async () => (await read()).snapshot.context.stlBounds;
+  const identity = async () => {
+    const { artifactId, revision } = await read();
+    return { artifactId, revision };
+  };
+  const stage = async (action: object) =>
+    runPreviewTool(frame, 'tesseract_stage_stl_edit', { ...(await identity()), action });
+  const draft = frame.getByRole('group', { name: 'Review file edit' });
+  const save = draft.getByRole('button', { name: 'Save', exact: true });
+  const host = page.locator('html');
+
+  await expect(frame.locator(readyModel)).toBeVisible();
+  await expect.poll(bounds).toBeDefined();
+  const { min, max } = (await bounds())!;
+  const mid = min.map((value, i) => (value + max[i]) / 2) as Point;
+  const keep = 'positive';
+  expect(
+    await stage({ kind: 'trim', plane: { kind: 'selected_face', offset: -2 }, keep }),
+  ).toMatchObject({ error: expect.stringMatching(/click/i) });
+  expect(
+    await stage({
+      kind: 'trim',
+      plane: { kind: 'coordinates', point: mid, normal: [0, 0, 1] },
+      keep,
     }),
   ).toMatchObject({ status: 'staged' });
-  const save = frame
-    .getByRole('group', { name: 'Review file edit' })
-    .getByRole('button', { name: 'Save', exact: true });
   await expect(save).toBeEnabled();
-  await save.click();
-  const host = page.locator('html');
+  await expect.poll(bounds).toMatchObject({ min: [min[0], min[1], mid[2]], max });
+  const revision = await identity();
+
+  expect(
+    await stage({
+      kind: 'primitive',
+      operation: 'add',
+      center: [max[0], mid[1], mid[2] + 2.5],
+      shape: { kind: 'box', size: [4, 4, 4] },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  await expect(save).toBeEnabled();
+  const editedBounds = { min: [min[0], min[1], mid[2]], max: [max[0] + 2, max[1], max[2]] };
+  await expect.poll(bounds).toMatchObject(editedBounds);
+  expect(await identity()).not.toEqual(revision);
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+
+  await runSiteTool(frame, 'tesseract_finish_file_edit', await identity());
   await expect(host).toHaveAttribute('data-saved-file', /\S/);
-  const bytes = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
-  expect(bytes.readFloatLE(96)).toBeCloseTo(original.readFloatLE(96) * 2 + 7);
-  expect(bytes.subarray(84, 96)).toEqual(original.subarray(84, 96));
+  await expect(draft).toHaveCount(0);
+  await expect.poll(bounds).toMatchObject(editedBounds);
+});
+
+test('Codex inspects and repairs an open STL, then exports both split halves', async ({ page }) => {
+  await mockSiteTools(page);
+  const cube = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stl'),
+  );
+  const source = Buffer.from(cube.subarray(0, -50));
+  source.writeUInt32LE(cube.readUInt32LE(80) - 1, 80);
+  const frame = await openWritableFixture(page, 'cube.stl', source, true);
   await expect(frame.locator(readyModel)).toBeVisible();
+  const identity = async () => {
+    const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+    };
+    return { artifactId, revision };
+  };
+  expect(await runSiteTool(frame, 'tesseract_inspect_stl', await identity())).toMatchObject({
+    triangles: 11,
+    boundaryEdges: 3,
+  });
+  expect(
+    await runPreviewTool(frame, 'tesseract_stage_stl_edit', {
+      ...(await identity()),
+      action: { kind: 'repair', maxHolePerimeter: 40 },
+    }),
+  ).toMatchObject({
+    status: 'staged',
+    report: { before: { boundaryEdges: 3 }, after: { boundaryEdges: 0, triangles: 12 } },
+  });
+  const draft = frame.getByRole('group', { name: 'Review file edit' });
+  await expect(draft.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  const info = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    snapshot: { context: { stlBounds: { min: number[]; max: number[] } } };
+  };
+  const { min, max } = info.snapshot.context.stlBounds;
+  const z = (min[2] + max[2]) / 2;
+  expect(
+    await runSiteTool(frame, 'tesseract_export_stl_split', {
+      ...(await identity()),
+      plane: { kind: 'coordinates', point: [0, 0, z], normal: [0, 0, 1] },
+    }),
+  ).toMatchObject({ status: 'exported', name: 'cube-split.zip' });
+  const host = page.locator('html');
+  const downloads = JSON.parse((await host.getAttribute('data-download'))!);
+  expect(downloads[0].resource.mimeType).toBe('application/zip');
+  const archive = unzipSync(Buffer.from(downloads[0].resource.blob, 'base64'));
+  expect(Object.keys(archive).sort()).toEqual(['cube-negative.stl', 'cube-positive.stl']);
+  for (const part of Object.values(archive)) {
+    const bytes = Buffer.from(part);
+    expect(bytes.length).toBe(84 + bytes.readUInt32LE(80) * 50);
+  }
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+  await expect(draft).toBeVisible();
+});
+
+test('Codex uses another workspace STL as a Boolean operand', async ({ page }) => {
+  await mockSiteTools(page);
+  const cube = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stl'),
+  );
+  const operand = resolve(temp, 'operand-cube.stl');
+  await writeFile(operand, cube);
+  const frame = await openWritableFixture(page, 'cube.stl', cube);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      snapshot: { context: { stlBounds: { min: number[]; max: number[] } } };
+    };
+  const { artifactId, revision, snapshot } = await read();
+  const { max } = snapshot.context.stlBounds;
+  expect(
+    await runPreviewTool(frame, 'tesseract_stage_stl_edit', {
+      artifactId,
+      revision,
+      action: { kind: 'boolean', operation: 'add', path: operand, offset: [5, 0, 0] },
+    }),
+  ).toMatchObject({ status: 'staged' });
+  const draft = frame.getByRole('group', { name: 'Review file edit' });
+  await expect(draft.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await expect
+    .poll(async () => (await read()).snapshot.context.stlBounds.max)
+    .toEqual([max[0] + 5, max[1], max[2]]);
+  const next = await read();
+  await runSiteTool(frame, 'tesseract_finish_file_edit', {
+    artifactId: next.artifactId,
+    revision: next.revision,
+  });
+  await expect(page.locator('html')).toHaveAttribute('data-saved-file', /\S/);
+  await expect(draft).toHaveCount(0);
+});
+
+test('Codex hollows an STL and reports a drain on the rendered draft', async ({ page }) => {
+  await mockSiteTools(page);
+  const cube = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stl'),
+  );
+  const frame = await openWritableFixture(page, 'cube.stl', cube);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const { artifactId, revision, snapshot } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+    snapshot: { context: { stlBounds: { min: number[]; max: number[] } } };
+  };
+  const { min, max } = snapshot.context.stlBounds;
+  const entry = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]];
+  expect(
+    await runPreviewTool(frame, 'tesseract_stage_stl_edit', {
+      artifactId,
+      revision,
+      action: {
+        kind: 'hollow',
+        wallThickness: 2,
+        drains: [{ entry, direction: [0, 0, -1], diameter: 2, depth: 4 }],
+      },
+    }),
+  ).toMatchObject({
+    status: 'staged',
+    report: { drains: 1, resolution: 1, cavityVolume: expect.any(Number) },
+  });
+  await expect(
+    frame.getByRole('group', { name: 'Review file edit' }).getByRole('button', {
+      name: 'Save',
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await expect(frame.locator(readyModel).filter({ visible: true })).toBeVisible();
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-file', /\S/);
 });
 
 test('Codex previews STEP part color and a product rename in the same draft', async ({ page }) => {
@@ -3787,7 +4701,7 @@ test('Codex previews STEP part color and a product rename in the same draft', as
   const first = await read();
   const id = first.snapshot.context.objects[0].id;
   expect(
-    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+    await runPreviewTool(frame, 'tesseract_stage_file_edit', {
       artifactId: first.artifactId,
       revision: first.revision,
       action: { kind: 'recolor_step_part', objectId: id, color: '#ff0000' },
@@ -3799,7 +4713,7 @@ test('Codex previews STEP part color and a product rename in the same draft', as
   await expect(save).toBeEnabled();
   const draft = await read();
   expect(
-    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+    await runPreviewTool(frame, 'tesseract_stage_file_edit', {
       artifactId: draft.artifactId,
       revision: draft.revision,
       action: { kind: 'rename_step_product', name: 'Calibration block' },
@@ -3815,6 +4729,241 @@ test('Codex previews STEP part color and a product rename in the same draft', as
   const text = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64').toString();
   expect(text).toContain('Calibration block');
   expect(text).toMatch(/COLOUR_RGB\('',1\.0+,0\.0+,0\.0+\)/);
+  await expect(frame.locator(readyModel)).toBeVisible();
+});
+
+test('Codex drills an OBJ, reviews the draft, and saves native OBJ geometry', async ({ page }) => {
+  await mockSiteTools(page);
+  const cube = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stl'),
+  );
+  const source = Buffer.from(writeObjSolid(Uint8Array.from(cube).buffer, 'Cube'));
+  const frame = await openWritableFixture(page, 'cube.obj', source, true);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      editing: { objGeometry: boolean; fileActions: string[] };
+      snapshot: { context: { objBounds: { min: number[]; max: number[] } } };
+    };
+  const first = await read();
+  expect(first.editing.objGeometry).toBe(true);
+  expect(first.editing.fileActions).toContain('transform_obj');
+  const { min, max } = first.snapshot.context.objBounds;
+  const key = ({ artifactId, revision }: Awaited<ReturnType<typeof read>>) => ({
+    artifactId,
+    revision,
+  });
+  expect(
+    await runPreviewTool(frame, 'tesseract_stage_stl_drill', {
+      ...key(first),
+      diameter: 2,
+      depth: 11,
+      placement: {
+        entry: [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]],
+        direction: [0, 0, -1],
+      },
+    }),
+  ).toMatchObject({ status: 'staged', name: 'cube.obj' });
+  const save = frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  const draft = key(await read());
+  expect(await runSiteTool(frame, 'tesseract_inspect_stl', draft)).toMatchObject({
+    boundaryEdges: 0,
+    triangles: expect.any(Number),
+  });
+  expect(
+    await runSiteTool(frame, 'tesseract_export_stl_split', {
+      ...draft,
+      plane: { kind: 'coordinates', point: [0, 0, (min[2] + max[2]) / 2], normal: [0, 0, 1] },
+    }),
+  ).toMatchObject({ status: 'exported', name: 'cube-split.zip' });
+  const host = page.locator('html');
+  const downloads = JSON.parse((await host.getAttribute('data-download'))!);
+  const archive = unzipSync(Buffer.from(downloads[0].resource.blob, 'base64'));
+  expect(Object.keys(archive).sort()).toEqual(['cube-negative.obj', 'cube-positive.obj']);
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+  await save.click();
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const saved = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64').toString();
+  expect(saved).toMatch(/^o Cube\nv /);
+  expect(saved.match(/^f /gm)!.length).toBeGreaterThan(source.toString().match(/^f /gm)!.length);
+  await expect(frame.locator(readyModel)).toBeVisible();
+});
+
+test('Codex exports a STEP part in millimeters and opens the exported STL', async ({ page }) => {
+  await mockSiteTools(page);
+  const original = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stp'),
+  );
+  const frame = await openWritableFixture(page, 'cube.stp', original, true);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const view = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+    editing: { stepMeshExport: boolean };
+    snapshot: { context: { objects: { id: string }[] } };
+  };
+  expect(view.editing.stepMeshExport).toBe(true);
+  const { artifactId, revision } = view;
+  expect(
+    await runSiteTool(frame, 'tesseract_export_step_mesh', {
+      artifactId,
+      revision,
+      objectId: view.snapshot.context.objects[0].id,
+      toleranceMm: 0.05,
+    }),
+  ).toMatchObject({ status: 'exported', name: 'cube-part-1.stl', units: 'mm', triangles: 12 });
+  const host = page.locator('html');
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+  const downloads = JSON.parse((await host.getAttribute('data-download'))!);
+  const mesh = Buffer.from(downloads[0].resource.blob, 'base64');
+  const exported = await openWritableFixture(page, 'cube-part-1.stl', mesh);
+  await expect(exported.locator(readyModel)).toBeVisible();
+  const preview = (await runSiteTool(exported, 'tesseract_read_view')) as {
+    snapshot: { context: { stlBounds: { min: number[]; max: number[] } } };
+  };
+  const { min, max } = preview.snapshot.context.stlBounds;
+  const dimensions = max.map((value, axis) => value - min[axis]);
+  for (const dimension of dimensions) expect(dimension).toBeCloseTo(10);
+});
+
+test('Codex lists USDZ materials and autosaves an axis scale and material assignment', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const root = strToU8(`#usda 1.0
+def Cube "Part"
+{
+    double size = 2
+}
+def Material "Finish"
+{
+    token outputs:surface.connect = </Finish/Shader.outputs:surface>
+    def Shader "Shader"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (0, 1, 0)
+        token outputs:surface
+    }
+}
+`);
+  const asset = Uint8Array.of(1, 2, 3);
+  const source = Buffer.from(
+    zipSync({ 'scene.usda': root, 'assets/data.bin': asset }, { level: 0 }),
+  );
+  const frame = await openWritableFixture(page, 'part.usdz', source);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+    artifactId: string;
+    revision: string;
+  };
+  expect(
+    await runSiteTool(frame, 'tesseract_list_usd_materials', { artifactId, revision }),
+  ).toEqual({ paths: ['/Finish'], total: 1 });
+  expect(
+    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+      artifactId,
+      revision,
+      action: {
+        kind: 'edit_usd_prim',
+        primPath: '/Part',
+        scale: [2, 1, 0.5],
+        materialPath: '/Finish',
+      },
+    }),
+  ).toMatchObject({ status: 'staged', autoSave: true, name: 'part.usdz' });
+  await expect(frame.getByRole('button', { name: /^(Save|Discard)$/ })).toHaveCount(0);
+  const host = page.locator('html');
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const output = unzipSync(Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64'));
+  expect([...output['assets/data.bin']]).toEqual([...asset]);
+  const text = Buffer.from(output['scene.usda']).toString();
+  expect(text).toContain('rel material:binding = </Finish>');
+  expect(text).toContain('((2, 0, 0, 0), (0, 1, 0, 0), (0, 0, 0.5, 0)');
+  await expect(frame.locator(readyModel)).toBeVisible();
+});
+
+test('Codex trims one USDZ mesh in local coordinates and saves the package', async ({ page }) => {
+  await mockSiteTools(page);
+  const stl = await readFile(
+    resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stl'),
+  );
+  const { positions, indices } = readStlMesh(Uint8Array.from(stl).buffer);
+  const points = [];
+  for (let i = 0; i < positions.length; i += 3)
+    points.push(`(${positions.subarray(i, i + 3).join(', ')})`);
+  const root = strToU8(`#usda 1.0
+def Mesh "Solid"
+{
+    point3f[] points = [${points.join(', ')}]
+    int[] faceVertexCounts = [${Array(indices.length / 3)
+      .fill(3)
+      .join(', ')}]
+    int[] faceVertexIndices = [${indices.join(', ')}]
+    uniform token subdivisionScheme = "none"
+    color3f[] primvars:displayColor = [(0, 0, 1)] (
+        interpolation = "constant"
+    )
+    double3 xformOp:translate = (4, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Cube "Other"
+{
+    double size = 2
+}
+`);
+  const asset = Uint8Array.of(13, 42, 255);
+  const source = Buffer.from(
+    zipSync({ 'scene.usda': root, 'assets/data.bin': asset }, { level: 0 }),
+  );
+  const frame = await openWritableFixture(page, 'solids.usdz', source);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const key = async () => {
+    const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+    };
+    return { artifactId, revision };
+  };
+  const primPath = '/Solid';
+  const inspect = async () =>
+    runSiteTool(frame, 'tesseract_inspect_usd_mesh', { ...(await key()), primPath });
+  const report = (await inspect()) as {
+    bounds: { min: number[]; max: number[] };
+    topology: { boundaryEdges: number };
+  };
+  expect(report.topology.boundaryEdges).toBe(0);
+  const z = (report.bounds.min[2] + report.bounds.max[2]) / 2;
+  expect(
+    await runPreviewTool(frame, 'tesseract_stage_file_edit', {
+      ...(await key()),
+      action: {
+        kind: 'edit_usd_mesh',
+        primPath,
+        edit: { kind: 'trim', point: [0, 0, z], normal: [0, 0, 1] },
+      },
+    }),
+  ).toMatchObject({ status: 'staged', name: 'solids.usdz' });
+  const save = frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  expect(await inspect()).toMatchObject({
+    bounds: { min: [report.bounds.min[0], report.bounds.min[1], z], max: report.bounds.max },
+    topology: { boundaryEdges: 0 },
+  });
+  await save.click();
+  const host = page.locator('html');
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const output = unzipSync(Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64'));
+  expect([...output['assets/data.bin']]).toEqual([...asset]);
+  const text = Buffer.from(output['scene.usda']).toString();
+  expect(text).toContain('double3 xformOp:translate = (4, 0, 0)');
+  expect(text).toContain('def Cube "Other"');
   await expect(frame.locator(readyModel)).toBeVisible();
 });
 
@@ -3835,7 +4984,7 @@ test('Codex can add, duplicate, modify, and remove USDZ parts in one draft', asy
   const apply = async (action: object) => {
     const { artifactId, revision } = await read();
     expect(
-      await runSiteTool(frame, 'tesseract_stage_file_edit', { artifactId, revision, action }),
+      await runPreviewTool(frame, 'tesseract_stage_file_edit', { artifactId, revision, action }),
     ).toMatchObject({ status: 'staged' });
     await expect(save).toBeEnabled();
   };
@@ -3872,6 +5021,121 @@ test('Codex can add, duplicate, modify, and remove USDZ parts in one draft', asy
   await expect.poll(activePaths).toContain('/Workcell/BackupStation/Left_station');
 });
 
+test('Codex adds a chair from another USDZ and duplicates it in the scene draft', async ({
+  page,
+}) => {
+  await mockSiteTools(page);
+  const sourcePath = resolve(temp, 'chair.usdz');
+  const chair = strToU8(`#usda 1.0
+(
+    defaultPrim = "Chair"
+)
+def Xform "Chair"
+{
+    def Cube "Seat"
+    {
+        double size = 1
+        double3 xformOp:scale = (1, 0.15, 1)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+    }
+    def Cube "Back"
+    {
+        double size = 1
+        double3 xformOp:translate = (0, 0.5, -0.45)
+        double3 xformOp:scale = (1, 1, 0.1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+}
+`);
+  const bundled = Uint8Array.of(13, 37);
+  await writeFile(
+    sourcePath,
+    zipSync({ 'chair.usda': chair, 'textures/seat.png': bundled }, { level: 0 }),
+  );
+  const frame = await openWritableFixture(
+    page,
+    'room.usdz',
+    Buffer.from(
+      zipSync(
+        {
+          'room.usda': strToU8(`#usda 1.0
+(
+    defaultPrim = "Room"
+)
+def Xform "Room"
+{
+    def Cube "Floor"
+    {
+        double size = 1
+        double3 xformOp:translate = (0, -0.5, 0)
+        double3 xformOp:scale = (8, 0.1, 8)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+}
+`),
+        },
+        { level: 0 },
+      ),
+    ),
+  );
+  await expect(frame.locator(readyModel)).toBeVisible();
+  const read = async () =>
+    (await runSiteTool(frame, 'tesseract_read_view')) as {
+      artifactId: string;
+      revision: string;
+      editing: { fileActions: string[] };
+      snapshot: { context: { objects: { name: string; usdPrimPath?: string }[] } };
+    };
+  const save = frame
+    .getByRole('group', { name: 'Review file edit' })
+    .getByRole('button', { name: 'Save', exact: true });
+  const stage = async (action: object) => {
+    const { artifactId, revision } = await read();
+    expect(
+      await runPreviewTool(frame, 'tesseract_stage_file_edit', { artifactId, revision, action }),
+    ).toMatchObject({ status: 'staged', name: 'room.usdz' });
+    await expect(save).toBeEnabled();
+  };
+  expect((await read()).editing.fileActions).toContain('import_usd_asset');
+  await stage({
+    kind: 'import_usd_asset',
+    path: sourcePath,
+    name: 'Chair',
+    translation: [-1, 0, 0],
+  });
+  const paths = async () =>
+    (await read()).snapshot.context.objects.map(({ usdPrimPath }) => usdPrimPath).sort();
+  await expect.poll(paths).toEqual(['/Room/Chair', '/Room/Chair', '/Room/Floor']);
+  await stage({
+    kind: 'duplicate_usd_part',
+    primPath: '/Room/Chair',
+    name: 'ChairCopy',
+    translation: [2, 0, 0],
+  });
+  await expect
+    .poll(paths)
+    .toEqual(['/Room/Chair', '/Room/Chair', '/Room/ChairCopy', '/Room/ChairCopy', '/Room/Floor']);
+  const host = page.locator('html');
+  await expect(host).not.toHaveAttribute('data-saved-file', /\S/);
+  await save.click();
+  await expect(host).toHaveAttribute('data-saved-file', /\S/);
+  const files = unzipSync(Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64'));
+  expect(Object.keys(files)).toEqual([
+    'room.usda',
+    '__tesseract_imports/1/chair.usda',
+    '__tesseract_imports/1/textures/seat.png',
+  ]);
+  expect([...files['__tesseract_imports/1/chair.usda']]).toEqual([...chair]);
+  expect([...files['__tesseract_imports/1/textures/seat.png']]).toEqual([...bundled]);
+  expect(
+    Buffer.from(files['room.usda'])
+      .toString()
+      .match(/@\.\/__tesseract_imports\/1\/chair\.usda@<\/Chair>/g),
+  ).toHaveLength(2);
+  await expect(frame.locator(readyModel)).toBeVisible();
+  await expect.poll(paths).toContain('/Room/ChairCopy');
+});
+
 test('Rhino object rename stages against the file UUID and saves the native model', async ({
   page,
 }) => {
@@ -3892,7 +5156,7 @@ test('Rhino object rename stages against the file UUID and saves the native mode
   expect(target.rhinoObjectId).toMatch(/^[0-9a-f-]{36}$/);
   const name = 'Machined block';
   expect(
-    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+    await runPreviewTool(frame, 'tesseract_stage_file_edit', {
       artifactId: current.artifactId,
       revision: current.revision,
       action: { kind: 'rename_rhino_object', objectId: target.rhinoObjectId, name },
@@ -3924,7 +5188,7 @@ test('Codex can rename an FBX model and save the rendered draft in place', async
     revision: string;
   };
   expect(
-    await runSiteTool(frame, 'tesseract_stage_file_edit', {
+    await runPreviewTool(frame, 'tesseract_stage_file_edit', {
       artifactId,
       revision,
       action: { kind: 'rename_fbx_model', modelId: '1001', name: 'Rotor' },
@@ -3942,9 +5206,7 @@ test('Codex can rename an FBX model and save the rendered draft in place', async
   await expect(frame.locator(readyModel)).toBeVisible();
 });
 
-test('Codex stages compressed text through the archive worker and saves the rendered edit', async ({
-  page,
-}) => {
+test('Codex autosaves compressed text through the archive worker', async ({ page }) => {
   test.setTimeout(60_000);
   await mockSiteTools(page);
   const source = await readFile(resolve('test/fixtures/archives/notes.txt.xz'));
@@ -3952,30 +5214,14 @@ test('Codex stages compressed text through the archive worker and saves the rend
   await expect(frame.getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible({
     timeout: 20_000,
   });
-  const { artifactId, revision } = (await runSiteTool(frame, 'tesseract_read_view')) as {
-    artifactId: string;
-    revision: string;
-  };
-  expect(
-    await runSiteTool(frame, 'tesseract_stage_file_edit', {
-      artifactId,
-      revision,
-      action: {
-        kind: 'replace_compressed_text',
-        find: 'preview fixture',
-        replacement: 'reviewed draft',
-      },
-    }),
-  ).toMatchObject({ status: 'staged' });
-  const save = frame
-    .getByRole('group', { name: 'Review file edit' })
-    .getByRole('button', { name: 'Save', exact: true });
-  await expect(save).toBeEnabled();
+  await autosaveAgentFileEdit(frame, {
+    kind: 'replace_compressed_text',
+    find: 'preview fixture',
+    replacement: 'autosaved change',
+  });
   await frame.getByRole('button', { name: 'notes.txt', exact: true }).click();
-  await expect(frame.getByLabel('Text preview')).toContainText('Archive reviewed draft');
+  await expect(frame.getByLabel('Text preview')).toContainText('Archive autosaved change');
   const host = page.locator('html');
-  expect(await host.getAttribute('data-saved-file')).toBeNull();
-  await save.click();
   await expect(host).toHaveAttribute('data-saved-file', /\S/);
   const bytes = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
   expect(bytes.subarray(0, 6)).toEqual(source.subarray(0, 6));

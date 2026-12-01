@@ -1,6 +1,6 @@
 # Third-party software
 
-The release contains the dependencies pinned by `package-lock.json`. Their license files and notices are in the corresponding package directories under `node_modules`. These dependencies retain their own licenses.
+Runtime dependencies are pinned by `package-lock.json`. Their license files and notices are in the corresponding package directories under `node_modules`. Notices for libraries distributed only in compiled viewer code are included under `licenses`.
 
 | Component             | License and source                                                                                                                                                                                                                                                                                                            |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -17,5 +17,9 @@ Additional bundled decoders include [libarchive.js](https://github.com/nika-begi
 Face distance queries use three-mesh-bvh 0.10.0. [MIT license](licenses/three-mesh-bvh.txt).
 
 [Manifold 3.2.1](https://github.com/elalish/manifold/tree/v3.2.1) provides the geometry worker’s Boolean operations. [Apache 2.0 license](licenses/manifold-3d.txt).
+
+ag-psd 34.2.2 provides Photoshop file previews. [License](licenses/ag-psd.txt).
+
+sql.js 1.17.0 provides SQLite previews and edits. [MIT license](licenses/sql.js.txt) and [authors](licenses/sql.js-authors.txt).
 
 The test-only binary USD fixture comes from [OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD/blob/release/pxr/usdValidation/bin/usdchecker/testenv/testUsdChecker/clean/geom.usdc), under the [Tomorrow Open Source Technology License 1.0](https://github.com/PixarAnimationStudios/OpenUSD/blob/release/LICENSE.txt). Its source metadata and license are retained in `test/fixtures/simulation`; it is excluded from the plugin ZIP.

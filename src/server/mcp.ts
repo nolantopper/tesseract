@@ -32,8 +32,9 @@ export const RESOURCE_URI = 'ui://tesseract/viewer.html';
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const compress = promisify(gzip);
 const [whiteIcon, darkIcon] = await Promise.all(
-  ['panel-icon.png', 'panel-icon-light.png'].map(async (file) =>
-    `data:image/png;base64,${await readFile(new URL(`../../assets/${file}`, import.meta.url), 'base64')}`,
+  ['panel-icon.png', 'panel-icon-light.png'].map(
+    async (file) =>
+      `data:image/png;base64,${await readFile(new URL(`../../assets/${file}`, import.meta.url), 'base64')}`,
   ),
 );
 export function createMcpServer(store: ArtifactStore, embeddedFile: string) {
@@ -372,7 +373,7 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string) {
     'artifact_change_view',
     {
       description:
-        'Queue an action in a shared Tesseract panel and poll artifact_get_view for its lastResult.id. Use mcap_view.layout with allTopics=true for every MCAP topic, or panes to arrange up to 16 channels or graph fields in one to four columns. Each pane uses a channelId and an optional graph field. mcap_view can also change camera, time, range or topic filter. Use measure_faces for the minimum distance between the two shared mesh faces. Read lastResult.measurement for face IDs, distance, unit and the world-space displacement from first to second. Point at a model part with highlight_part and an objectId from context.objects, optionally with face.kind and face.index. Use clear_highlight to dismiss it. Other actions include mcap_sample, undo, capture, set_color, and set_joint. Edits affect the preview only.',
+        'Queue an action in a shared Tesseract panel and poll artifact_get_view for its lastResult.id. Use fit_model to frame the whole 3D model, zoom_model with direction in or out to change camera distance, or focus_model_part with an objectId from context.objects to frame that part. Use mcap_view.layout with allTopics=true for every MCAP topic, or panes to arrange up to 16 channels or graph fields in one to four columns. Each pane uses a channelId and an optional graph field. mcap_view can also change camera, time, range or topic filter. Use measure_faces for the minimum distance between the two shared mesh faces. Read lastResult.measurement for face IDs, distance, unit and the world-space displacement from first to second. Point at a model part with highlight_part and an objectId from context.objects, optionally with face.kind and face.index. Use clear_highlight to dismiss it. Use set_model_axes with placement corner, origin, or off to show or hide 3D axes. Other actions include mcap_sample, undo, capture, set_color, and set_joint. Edits affect the preview only.',
       inputSchema: viewIdentity.extend({ action: previewViewAction }),
       annotations: { ...readOnly, readOnlyHint: false, idempotentHint: false },
     },

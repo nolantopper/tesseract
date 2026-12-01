@@ -1,5 +1,6 @@
 import geometryWorkerUrl from './geometry.worker?worker&url';
 import { embeddedParserWorker } from '../backend';
+import type { GeometryTask, GeometryResponse } from './geometry.worker';
 import type { GlbDrill, GlbDrillTarget } from './gltf-geometry-edits';
 
 export async function drillGlbInWorker(
@@ -8,6 +9,16 @@ export async function drillGlbInWorker(
   drill: GlbDrill,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
+  const { bytes } = await runGeometryTask(source, { kind: 'glb-drill', target, drill }, signal);
+  if (!bytes) throw new Error('Geometry worker returned no GLB data.');
+  return bytes;
+}
+
+export async function runGeometryTask(
+  source: ArrayBuffer,
+  task: GeometryTask,
+  signal?: AbortSignal,
+): Promise<GeometryResponse> {
   const timeout = AbortSignal.timeout(20_000);
   const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
   active.throwIfAborted();
@@ -15,15 +26,19 @@ export async function drillGlbInWorker(
   let cancel: (() => void) | undefined;
   try {
     active.throwIfAborted();
-    return await new Promise<ArrayBuffer>((resolve, reject) => {
+    return await new Promise<GeometryResponse>((resolve, reject) => {
       cancel = () => reject(active.reason);
       active.addEventListener('abort', cancel, { once: true });
-      worker.onmessage = ({ data }: MessageEvent<{ bytes?: ArrayBuffer; error?: string }>) => {
-        if (data.bytes) resolve(data.bytes);
-        else reject(new Error(data.error ?? 'Geometry editing failed.'));
+      worker.onmessage = ({ data }: MessageEvent<GeometryResponse>) => {
+        if (data.error) reject(new Error(data.error));
+        else if (data.bytes || data.report) resolve(data);
+        else reject(new Error('Geometry editing failed.'));
       };
       worker.onerror = () => reject(new Error('Geometry worker could not run.'));
-      worker.postMessage({ source, target, drill });
+      worker.postMessage(
+        { source, task },
+        task.kind === 'stl-boolean' ? [source, task.operand] : [source],
+      );
     });
   } finally {
     if (cancel) active.removeEventListener('abort', cancel);

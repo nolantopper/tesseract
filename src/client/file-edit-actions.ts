@@ -20,10 +20,10 @@ import {
 import { z } from 'zod';
 import type { Artifact } from '../shared/types';
 import type { StructuredEdit, WorkerInput, WorkerOutput } from './viewers/structured';
+import { decodeTextSource, encodeTextSource, textLimit } from './text-source';
 
 const MiB = 1024 * 1024;
 const maxBytes = 64 * MiB;
-const textLimit = 256 * 1024;
 const index = z.number().int().nonnegative();
 const name = z.string().min(1).max(4096);
 const value = z.string().max(65536);
@@ -33,7 +33,7 @@ const degrees = z.number().min(-360_000).max(360_000);
 const translation = z.tuple([z.number(), z.number(), z.number()]);
 const rotationDegrees = z.tuple([degrees, degrees, degrees]);
 const scale = z.number().min(1e-6).max(1e6);
-const usdPath = z
+export const usdPath = z
   .string()
   .max(4096)
   .regex(/^(?:\/[A-Za-z_][A-Za-z_0-9]*)+$/);
@@ -102,16 +102,57 @@ export const fileEditAction = z.discriminatedUnion('kind', [
     scale: scale.optional(),
   }),
   z.strictObject({
+    kind: z.literal('transform_obj'),
+    rotation: z.strictObject({ axis, degrees }).optional(),
+    translation: translation.describe('Translation in OBJ coordinate units.').optional(),
+    scale: scale.optional(),
+  }),
+  z.strictObject({
     kind: z.literal('edit_usd_prim'),
     primPath: usdPath,
     translation: translation.describe('Translation in parent-space USD stage units.').optional(),
     rotationDegrees: rotationDegrees
       .describe('Rotation around the parent origin, in XYZ degrees.')
       .optional(),
-    scale: scale.describe('Uniform scale around the parent origin.').optional(),
+    scale: z
+      .union([scale, z.tuple([scale, scale, scale])])
+      .describe('Uniform scale or independent positive XYZ scales around the parent origin.')
+      .optional(),
+    materialPath: usdPath.describe('Assign an existing USD Material prim.').optional(),
     visible: z.boolean().optional(),
     color: color.describe('Display color for an unbound mesh or geometric primitive.').optional(),
     dimensions: dimensions.describe('Change dimensions of an existing USD primitive.').optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('edit_usd_mesh'),
+    primPath: usdPath.describe('Path of a closed, static USD triangle mesh with subdivision off.'),
+    edit: z.discriminatedUnion('kind', [
+      z.strictObject({
+        kind: z.literal('drill'),
+        entry: translation.describe('Surface point in prim-local USD units.'),
+        direction: translation.describe('Inward direction in prim-local coordinates.'),
+        diameter: dimension,
+        depth: dimension,
+      }),
+      z.strictObject({
+        kind: z.literal('trim'),
+        point: translation.describe('Point on the cutting plane, in prim-local USD units.'),
+        normal: translation.describe(
+          'Plane normal in prim-local coordinates. Keep the side it points toward.',
+        ),
+      }),
+      z.strictObject({
+        kind: z.enum(['add', 'subtract']),
+        center: translation.describe('Prim-local center in USD units.'),
+        shape: z.discriminatedUnion('kind', [
+          z.strictObject({
+            kind: z.literal('box'),
+            size: z.tuple([dimension, dimension, dimension]),
+          }),
+          z.strictObject({ kind: z.literal('sphere'), diameter: dimension }),
+        ]),
+      }),
+    ]),
   }),
   z.strictObject({
     kind: z.literal('set_usdc_numeric'),
@@ -147,9 +188,29 @@ export const fileEditAction = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('duplicate_usd_part'),
     primPath: usdPath.describe(
-      'Source mesh, geometric primitive, or group. Copies the static geometry.',
+      'Source mesh, geometric primitive, or group, including a model imported into this USDZ.',
     ),
     name: usdName.describe('Name of the new sibling group.'),
+    ...usdPlacement,
+  }),
+  z.strictObject({
+    kind: z.literal('import_usd_asset'),
+    path: name.describe(
+      'Path to another USDZ or self-contained USD file in a configured workspace folder.',
+    ),
+    name: usdName.describe('New name for the imported asset group.'),
+    parentPath: z
+      .union([usdPath, z.literal('/')])
+      .describe(
+        'Destination group. Omit to place under the scene default group when available. Use / for the stage root.',
+      )
+      .optional(),
+    sourcePrimPath: z
+      .string()
+      .max(201)
+      .regex(/^\/[A-Za-z_][A-Za-z_0-9]*$/)
+      .describe('Top-level source prim. Omit to use the default prim or sole model root.')
+      .optional(),
     ...usdPlacement,
   }),
   z.strictObject({
@@ -223,10 +284,13 @@ const formats: Record<Exclude<EditKind, 'replace_text' | 'replace_text_match'>, 
   ...mediaFormats,
   rotate_geometry: ['stl', 'obj', 'ply', 'pcd'],
   transform_stl: ['stl'],
+  transform_obj: ['obj'],
   edit_usd_prim: ['usd', 'usda', 'usdz'],
+  edit_usd_mesh: ['usd', 'usda', 'usdz'],
   set_usdc_numeric: ['usdc'],
   add_usd_part: ['usd', 'usda', 'usdz'],
   duplicate_usd_part: ['usd', 'usda', 'usdz'],
+  import_usd_asset: ['usdz'],
   remove_usd_part: ['usd', 'usda', 'usdz'],
   recolor_step_face: ['step'],
   recolor_step_part: ['step'],
@@ -248,7 +312,10 @@ const formats: Record<Exclude<EditKind, 'replace_text' | 'replace_text_match'>, 
 
 function inputLimit(kind: EditKind) {
   if (kind === 'replace_text' || kind === 'replace_text_match') return textLimit;
-  if (kind === 'rotate_geometry' || kind === 'transform_stl' || kind.includes('_step_'))
+  if (
+    ['rotate_geometry', 'transform_stl', 'transform_obj'].includes(kind) ||
+    kind.includes('_step_')
+  )
     return 8 * MiB;
   if (
     [
@@ -309,15 +376,9 @@ function textEdit(
   bytes: ArrayBuffer,
   action: Extract<FileEditAction, { kind: 'replace_text' | 'replace_text_match' }>,
 ) {
-  const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  const bom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const content = source.slice(bom.length);
-  const crlf = content.includes('\r\n');
-  if (content.includes('\0') || /\r(?!\n)/.test(content) || (crlf && /(?<!\r)\n/.test(content)))
-    throw new Error('Text edits require UTF-8 with consistent LF or CRLF line endings.');
-
+  const source = decodeTextSource(bytes);
   const normalize = (text: string) => text.replaceAll('\r\n', '\n');
-  const original = normalize(content);
+  const original = source.text;
   let output: string;
   if (action.kind === 'replace_text') output = normalize(action.text);
   else {
@@ -334,11 +395,7 @@ function textEdit(
       output = parts.join(replacement);
     } else output = original.slice(0, first) + replacement + original.slice(first + find.length);
   }
-  if (output.includes('\0') || output.includes('\r'))
-    throw new Error('Text edits require UTF-8 with consistent LF or CRLF line endings.');
-  const result = new TextEncoder().encode(bom + (crlf ? output.replaceAll('\n', '\r\n') : output));
-  if (result.byteLength > textLimit) throw new Error('Edited text exceeds 256 KiB.');
-  return result;
+  return encodeTextSource(output, source);
 }
 
 async function runEditWorker(
@@ -515,10 +572,35 @@ async function applyFileEdit(
       const { transformStlSource } = await import('./viewers/mesh-edits');
       return transformStlSource(source, action);
     }
+    case 'transform_obj': {
+      const { transformObjSource } = await import('./viewers/mesh-edits');
+      return transformObjSource(source, action);
+    }
     case 'edit_usd_prim': {
       const { editUsdFile } = await import('./viewers/usd-file');
       const { kind: _, ...edit } = action;
       return editUsdFile(original, source, edit, signal);
+    }
+    case 'edit_usd_mesh': {
+      const { editUsdSolidFile } = await import('./viewers/usd-file');
+      return editUsdSolidFile(original, source, action.primPath, action.edit, signal);
+    }
+    case 'import_usd_asset': {
+      const { openPath, readBytes } = await import('./backend');
+      const { editUsdFile } = await import('./viewers/usd-file');
+      const { path, ...edit } = action;
+      const asset = await openPath(path, signal);
+      if (asset.entries || !['usdz', 'usd', 'usda', 'usdc'].includes(asset.format.id))
+        throw new Error('Choose a USDZ or standalone USD model file.');
+      if (source.byteLength + asset.size > maxBytes)
+        throw new Error('The combined USDZ would exceed 64 MiB.');
+      const bytes = await readBytes(asset, maxBytes - source.byteLength, false, signal);
+      return editUsdFile(
+        original,
+        source,
+        { ...edit, source: { name: asset.name, bytes } },
+        signal,
+      );
     }
     case 'add_usd_part':
     case 'duplicate_usd_part':

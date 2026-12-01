@@ -2,6 +2,11 @@ import { constants } from 'node:fs';
 import { open, opendir, realpath, stat as pathStat } from 'node:fs/promises';
 import path from 'node:path';
 
+function containsPath(root: string, target: string) {
+  const relative = path.relative(root, target);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 export class FileAccess {
   constructor(readonly roots: string[]) {}
   static async create(roots: string[]) {
@@ -17,15 +22,21 @@ export class FileAccess {
     return new FileAccess(directories);
   }
   private async resolve(input: string, kind: 'File' | 'Folder') {
-    const resolved = await realpath(path.resolve(this.roots[0], input));
-    const allowed = this.roots.some((root) => {
-      const relative = path.relative(root, resolved);
-      return (
-        relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-      );
-    });
-    if (!allowed) throw new Error(`${kind} is outside the configured workspace roots.`);
-    return resolved;
+    const roots = path.isAbsolute(input) ? this.roots.slice(0, 1) : this.roots;
+    let missingError: NodeJS.ErrnoException | undefined;
+    for (const [index, root] of roots.entries()) {
+      const candidate = path.resolve(root, input);
+      if (index > 0 && !containsPath(root, candidate)) continue;
+      const resolved = await realpath(candidate).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        missingError ??= error;
+      });
+      if (resolved === undefined) continue;
+      if (!this.roots.some((root) => containsPath(root, resolved)))
+        throw new Error(`${kind} is outside the configured workspace roots.`);
+      return resolved;
+    }
+    throw missingError ?? new Error('At least one workspace folder is required.');
   }
   async directory(input: string) {
     const resolved = await this.resolve(input, 'Folder');

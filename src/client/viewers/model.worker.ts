@@ -16,12 +16,14 @@ import { VTKLoader } from 'three/examples/jsm/loaders/VTKLoader.js';
 import { parseVtkXml } from './vtk-xml';
 import { parseLas, parseLaz } from './las';
 import { parsePcd } from './pcd';
-import { parseUsd } from './usd';
-import { editUsdPrim, type UsdEdit } from './usd-edits';
+import { loadUsdStage, parseUsd } from './usd';
+import { editUsdPrim, listUsdMaterials, type UsdEdit } from './usd-edits';
+import { usdSolidInput } from './usd-solid';
 import { parseSimulation } from './simulation';
 import { objectFromParts, partsFromObject, disposeModel, type Part } from './model-parts';
 import type { Joint } from './model-joints';
 import { editStep, type StepEdit } from './step-edits';
+import { exportStepMesh, type StepMeshExport } from './step-mesh';
 
 export type { Part } from './model-parts';
 let nextRequest = 0;
@@ -40,7 +42,10 @@ self.onmessage = async (
     data: ArrayBuffer;
     wasm?: ArrayBuffer;
     stepEdit?: StepEdit;
+    stepExport?: StepMeshExport;
     usdEdit?: UsdEdit;
+    usdMaterials?: true;
+    usdSolidPath?: string;
     requestId?: number;
     error?: string;
     parts?: Part[];
@@ -55,6 +60,23 @@ self.onmessage = async (
   }
   try {
     const { format, data } = event.data;
+    if (format.startsWith('usd') && event.data.usdMaterials) {
+      const materials = await listUsdMaterials(data, event.data.name ?? 'scene.usd', (path) =>
+        request('asset', { path }),
+      );
+      self.postMessage({ materials });
+      return;
+    }
+    if (format.startsWith('usd') && event.data.usdSolidPath) {
+      const { layer } = await loadUsdStage(
+        data,
+        (path) => request('asset', { path }),
+        event.data.name ?? 'scene.usd',
+      );
+      const solid = usdSolidInput(layer.specsByPath, event.data.usdSolidPath);
+      self.postMessage({ solid }, { transfer: [solid.bytes] });
+      return;
+    }
     if (format.startsWith('usd') && event.data.usdEdit) {
       const bytes = await editUsdPrim(
         data,
@@ -68,6 +90,23 @@ self.onmessage = async (
     if (format === 'step' && event.data.stepEdit) {
       const cad = await initCad({ wasmBinary: event.data.wasm! });
       const bytes = editStep(new Uint8Array(data), event.data.stepEdit, cad.ReadStepFile);
+      self.postMessage({ bytes }, { transfer: [bytes] });
+      return;
+    }
+    if (format === 'step' && event.data.stepExport) {
+      const { mesh, toleranceMm } = event.data.stepExport;
+      const cad = await initCad({ wasmBinary: event.data.wasm! });
+      const options =
+        toleranceMm === undefined
+          ? null
+          : {
+              linearUnit: 'millimeter',
+              linearDeflectionType: 'absolute_value',
+              linearDeflection: toleranceMm,
+            };
+      const result = cad.ReadStepFile(new Uint8Array(data), options);
+      if (!result.success) throw new Error('Cannot tessellate STEP file.');
+      const bytes = exportStepMesh(result.meshes, mesh);
       self.postMessage({ bytes }, { transfer: [bytes] });
       return;
     }

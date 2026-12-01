@@ -1,12 +1,12 @@
 import type { UsdSpecs } from './usd';
-import { usdPrimPath } from './usd';
+import { usdAssetRoot, usdPrimPath } from './usd';
 
 export type XYZ = [number, number, number];
 export const usdShapes = ['Cube', 'Sphere', 'Cylinder', 'Cone', 'Capsule', 'Plane'] as const;
 export type UsdDimensions = Partial<
   Record<'size' | 'radius' | 'height' | 'width' | 'length', number>
 >;
-type Placement = { translation?: XYZ; rotationDegrees?: XYZ; scale?: number };
+export type UsdPlacement = { translation?: XYZ; rotationDegrees?: XYZ; scale?: number };
 export type UsdPartEdit =
   | ({
       kind: 'add_usd_part';
@@ -15,8 +15,8 @@ export type UsdPartEdit =
         | { type: (typeof usdShapes)[number]; dimensions?: UsdDimensions }
         | { type: 'Mesh'; points: XYZ[]; triangles: XYZ[] };
       color?: string;
-    } & Placement)
-  | ({ kind: 'duplicate_usd_part'; primPath: string; name: string } & Placement)
+    } & UsdPlacement)
+  | ({ kind: 'duplicate_usd_part'; primPath: string; name: string } & UsdPlacement)
   | { kind: 'remove_usd_part'; primPath: string; restore?: boolean };
 
 const shapeDimensions: Record<(typeof usdShapes)[number], (keyof UsdDimensions)[]> = {
@@ -68,7 +68,7 @@ function define(type: string, name: string, properties: string[], metadata: stri
       .split('\n')
       .map((line) => `    ${line}`)
       .join('\n');
-  const header = `def ${type} "${name}"`;
+  const header = type ? `def ${type} "${name}"` : `def "${name}"`;
   return [
     ...(metadata.length ? [`${header} (`, ...metadata.map(indent), ')'] : [header]),
     '{',
@@ -77,7 +77,7 @@ function define(type: string, name: string, properties: string[], metadata: stri
   ].join('\n');
 }
 
-function placement(edit: Placement) {
+function placement(edit: UsdPlacement) {
   const { translation, rotationDegrees, scale } = edit;
   const ops = [
     ...(translation ? [['translate', translation] as const] : []),
@@ -94,6 +94,24 @@ function placement(edit: Placement) {
       ),
     );
   return properties;
+}
+
+const assetRootMarker = property('custom bool', usdAssetRoot, 'true');
+
+export function makeUsdAsset(
+  name: string,
+  placementEdit: UsdPlacement,
+  reference: string,
+  basis: UsdPlacement,
+) {
+  return define('Xform', name, [
+    assetRootMarker,
+    ...placement(placementEdit),
+    define('Xform', '__Basis', [
+      ...placement(basis),
+      define('', '__Asset', [], [`prepend references = ${reference}`]),
+    ]),
+  ]);
 }
 
 export function makeUsdPart(edit: Extract<UsdPartEdit, { kind: 'add_usd_part' }>) {
@@ -217,6 +235,7 @@ function serialize(type: string, value: unknown): string {
 export function duplicateUsdPart(
   edit: Extract<UsdPartEdit, { kind: 'duplicate_usd_part' }>,
   specs: UsdSpecs,
+  packagedReference?: (path: string) => string | undefined,
 ) {
   const { primPath, name } = edit;
   const children = new Map<string, string[]>();
@@ -255,6 +274,7 @@ export function duplicateUsdPart(
       if (
         !safeName.test(key) ||
         (!surface.has(key) &&
+          key !== usdAssetRoot &&
           !key.startsWith('xformOp:') &&
           (!key.startsWith('primvars:') || key.startsWith('primvars:skel:')))
       )
@@ -262,7 +282,10 @@ export function duplicateUsdPart(
       if (fields.timeSamples || fields.connectionPaths || typeof fields.typeName !== 'string')
         throw new Error(`The source has an unsupported USD attribute: ${key}.`);
       if (fields.default === undefined) continue;
-      line = property(fields.typeName, key, serialize(fields.typeName, fields.default));
+      line =
+        key === usdAssetRoot
+          ? assetRootMarker
+          : property(fields.typeName, key, serialize(fields.typeName, fields.default));
       if (interpolation.has(fields.interpolation))
         line += ` (\n    interpolation = "${fields.interpolation}"\n)`;
     }
@@ -275,9 +298,10 @@ export function duplicateUsdPart(
     if (++count > 256 || depth > 32)
       throw new Error('The USD part has too many descendants to duplicate.');
     const fields = specs[path].fields;
+    const reference = packagedReference?.(path);
     if (
-      !copyable.has(fields.typeName) ||
-      fields.references ||
+      (!copyable.has(fields.typeName) && !(reference && fields.typeName === '')) ||
+      (fields.references && !reference) ||
       fields.payload ||
       fields.variantSelection ||
       fields.active === false
@@ -287,12 +311,14 @@ export function duplicateUsdPart(
       ...(properties.get(path) ?? []),
       ...(children.get(path) ?? []).map((child) => copy(child, depth + 1)),
     ];
-    return define(
-      fields.typeName,
-      path.split('/').at(-1)!,
-      items,
-      bound.has(path) ? ['prepend apiSchemas = ["MaterialBindingAPI"]'] : [],
-    );
+    return define(fields.typeName, path.split('/').at(-1)!, items, [
+      ...(bound.has(path) ? ['prepend apiSchemas = ["MaterialBindingAPI"]'] : []),
+      ...(reference ? [`prepend references = ${reference}`] : []),
+    ]);
   };
-  return define('Xform', name, [...placement(edit), copy(primPath, 0)]);
+  return define('Xform', name, [
+    ...(specs[`${primPath}.${usdAssetRoot}`]?.fields.default === true ? [assetRootMarker] : []),
+    ...placement(edit),
+    copy(primPath, 0),
+  ]);
 }

@@ -1,10 +1,13 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
-import { loadUsdStage, usdAdjustment, usdPrimPath } from './usd';
+import { loadUsdStage, usdAdjustment, usdPrimPath, type UsdSpecs } from './usd';
+import { readUsdSolid, usdMeshGeometry, usdSolidOpinions } from './usd-solid';
 import { readUsdPackage, writeUsdPackage } from './usdz-edits';
+import { embedUsdAsset, packagedUsdReference, type UsdAssetImport } from './usd-import';
 import type { UsdcEdit } from './usdc-edits';
 import {
   checkUsdDimensions,
   duplicateUsdPart,
+  makeUsdAsset,
   makeUsdPart,
   usdDisplayColor,
   type UsdDimensions,
@@ -16,12 +19,14 @@ export type UsdPrimEdit = {
   primPath: string;
   translation?: XYZ;
   rotationDegrees?: XYZ;
-  scale?: number;
+  scale?: number | XYZ;
+  materialPath?: string;
   visible?: boolean;
   color?: string;
   dimensions?: UsdDimensions;
 };
-export type UsdEdit = UsdPrimEdit | UsdPartEdit | UsdcEdit;
+type UsdSolidReplacement = { kind: 'replace_usd_solid'; primPath: string; bytes: ArrayBuffer };
+export type UsdEdit = UsdPrimEdit | UsdPartEdit | UsdcEdit | UsdSolidReplacement | UsdAssetImport;
 
 type Location = { start: number; end: number; unassigned?: boolean };
 type Prim = {
@@ -29,6 +34,7 @@ type Prim = {
   header?: number;
   metadata?: number;
   active?: Location;
+  schemas?: Location;
   properties: Map<string, Location>;
 };
 type Frame = {
@@ -37,12 +43,14 @@ type Frame = {
   pending?: { path: string; prim: Prim };
   prim?: Prim;
   metadata?: Prim;
+  metadataPath?: string;
 };
 type Opinion = { type: string; value: string };
 
 const authoredNames = new Set([
   'visibility',
   'primvars:displayColor',
+  'material:binding',
   'xformOpOrder',
   usdAdjustment,
   'size',
@@ -50,12 +58,13 @@ const authoredNames = new Set([
   'height',
   'width',
   'length',
+  ...usdMeshGeometry,
 ]);
 const closing: Record<string, string> = { '{': '}', '(': ')', '[': ']' };
 const primDeclaration = /^(?:def|over|class)\s+(?:[\w:]+\s+)?"([A-Za-z_][A-Za-z_0-9]*)"$/;
 
 // Index prim bodies and property value ranges without interpreting comments, assets, or variants.
-function locatePrim(text: string, path: string) {
+function locatePrim(text: string, path: string, findSchemas = false) {
   const tokens =
     /#.*|\/\*[\s\S]*?\*\/|(?:def|over|class)\s+(?:[\w:]+\s+)?"[A-Za-z_][A-Za-z_0-9]*"|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|@@@[\s\S]*?@@@|@[^@]*@|<[^>]*>|[^\s{}()[\]=,"'@<>#]+|[^\s]/g;
   const frames: Frame[] = [{ path: '', close: '' }];
@@ -83,6 +92,15 @@ function locatePrim(text: string, path: string) {
         end: after + assignment[0].length,
       };
     }
+    if (findSchemas && frame.metadata && frame.metadataPath === path && token === 'apiSchemas') {
+      const assignment = /^\s*=\s*\[([^\]]*)\]/.exec(text.slice(after));
+      if (!assignment || frame.metadata.schemas)
+        throw new Error('Unsupported USD API schema metadata.');
+      frame.metadata.schemas = {
+        start: after + assignment[0].indexOf('[') + 1,
+        end: after + assignment[0].length - 1,
+      };
+    }
     if (frame.path === path && frame.prim && authoredNames.has(token)) {
       const tail = text.slice(after);
       const assignment = /^(?:\s|#[^\r\n]*|\/\*[\s\S]*?\*\/)*=/.exec(tail);
@@ -104,7 +122,7 @@ function locatePrim(text: string, path: string) {
     if (Object.hasOwn(closing, token)) {
       if (token === '(' && frame.pending) {
         frame.pending.prim.metadata = after;
-        frames.push({ close: ')', metadata: frame.pending.prim });
+        frames.push({ close: ')', metadata: frame.pending.prim, metadataPath: frame.pending.path });
       } else if (token === '{' && frame.pending) {
         const { path: candidate, prim } = frame.pending;
         frame.pending = undefined;
@@ -163,6 +181,35 @@ function authorActive(text: string, path: string, active: boolean) {
   if (previous) return text.slice(0, previous.start) + String(active) + text.slice(previous.end);
   const indent = '    '.repeat(path.split('/').length - 1);
   const line = `${eol}${indent}active = ${active}${eol}`;
+  if (metadata !== undefined)
+    return text.slice(0, metadata) + line + indent.slice(4) + text.slice(metadata);
+  return text.slice(0, header!) + ' (' + line + indent.slice(4) + ')' + text.slice(header);
+}
+
+function authorMaterialBindingSchema(text: string, path: string) {
+  const target = locatePrim(text, path, true);
+  const { header, metadata, schemas } = target.prim;
+  if (target.path !== path) throw new Error('The USD material binding prim could not be authored.');
+  if (schemas) {
+    const entries = text.slice(schemas.start, schemas.end);
+    if (!/^\s*(?:"[\w:]+"\s*(?:,\s*"[\w:]+"\s*)*,?\s*)?$/.test(entries))
+      throw new Error('Unsupported USD API schema list.');
+    const lineStart = Math.max(text.lastIndexOf('\n', schemas.start), metadata ?? 0);
+    const operation = /\b(delete|reorder|add)\s+apiSchemas\b/.test(
+      text.slice(lineStart, schemas.start),
+    );
+    if (operation) throw new Error('Unsupported USD API schema list operation.');
+    if (entries.includes('"MaterialBindingAPI"')) return text;
+    return (
+      text.slice(0, schemas.start) +
+      '"MaterialBindingAPI"' +
+      (entries.trim() ? ', ' : '') +
+      text.slice(schemas.start)
+    );
+  }
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const indent = '    '.repeat(path.split('/').length - 1);
+  const line = `${eol}${indent}prepend apiSchemas = ["MaterialBindingAPI"]${eol}`;
   if (metadata !== undefined)
     return text.slice(0, metadata) + line + indent.slice(4) + text.slice(metadata);
   return text.slice(0, header!) + ' (' + line + indent.slice(4) + ')' + text.slice(header);
@@ -247,9 +294,7 @@ export async function editUsdPrim(
     const { editUsdcNumeric } = await import('./usdc-edits');
     return new Uint8Array(editUsdcNumeric(data, edit));
   }
-  const { primPath: path } = edit;
-  if (!usdPrimPath.test(path)) throw new Error('Use an absolute USD prim path.');
-  const { layer, rootName } = await loadUsdStage(data, loadAsset, name);
+  const { layer, rootName, layerPaths } = await loadUsdStage(data, loadAsset, name);
   const specs = layer.specsByPath;
   const packaged = new Uint8Array(data, 0, 2).every((byte, i) => byte === [0x50, 0x4b][i]);
   const entries = packaged ? await readUsdPackage(data) : undefined;
@@ -258,22 +303,77 @@ export async function editUsdPrim(
   const crate = new TextDecoder().decode(rootBytes.slice(0, 8)) === 'PXR-USDC';
   if (crate && !entries) throw new Error('Binary USD edits require a USDZ package.');
   const text = crate ? overlay(rootName, specs['/'].fields) : decoder.decode(rootBytes);
-  const changed = 'kind' in edit ? editParts(text, edit, specs) : editProperties(text, edit, specs);
+  let outputRoot = rootName;
+  if (crate) {
+    outputRoot = '__tesseract_edits.usda';
+    while (entries?.has(outputRoot)) outputRoot = `_${outputRoot}`;
+  }
+  let changed: string;
+  if ('kind' in edit && edit.kind === 'import_usd_asset') {
+    if (!entries) throw new Error('Open a USDZ package as the destination scene.');
+    if (!/^[A-Za-z_][A-Za-z_0-9]{0,199}$/.test(edit.name))
+      throw new Error('Choose a valid USD prim name for the imported asset.');
+    const defaultPath = '/' + specs['/'].fields.defaultPrim;
+    const parent =
+      edit.parentPath === '/'
+        ? ''
+        : (edit.parentPath ?? (isUsdGroup(specs[defaultPath]?.fields) ? defaultPath : ''));
+    const path = `${parent}/${edit.name}`;
+    if (path.length > 4096 || !usdPrimPath.test(path))
+      throw new Error('Choose an absolute USD parent path.');
+    checkUsdParent(specs, parent);
+    if (specs[path]) throw new Error(`A USD prim already exists: ${path}.`);
+    const { reference, basis } = await embedUsdAsset(edit, entries, outputRoot, specs['/'].fields);
+    changed = insertPart(text, parent, makeUsdAsset(edit.name, edit, reference, basis));
+  } else {
+    const { primPath: path } = edit;
+    if (!usdPrimPath.test(path)) throw new Error('Use an absolute USD prim path.');
+    if ('kind' in edit && edit.kind === 'replace_usd_solid') {
+      const { hasExtent } = readUsdSolid(specs, path);
+      changed = author(text, path, usdSolidOpinions(edit.bytes, hasExtent));
+    } else {
+      const reference = entries
+        ? (path: string) =>
+            packagedUsdReference(specs[path].fields.references, layerPaths, entries, outputRoot)
+        : undefined;
+      changed =
+        'kind' in edit
+          ? editParts(text, edit, specs, reference)
+          : editProperties(text, edit, specs);
+    }
+  }
   const edited = new TextEncoder().encode(changed);
   if (!entries) return edited;
   if (!crate) {
     entries.set(rootName, edited.buffer);
     return writeUsdPackage(entries);
   }
-  let overlayName = '__tesseract_edits.usda';
-  while (entries.has(overlayName)) overlayName = `_${overlayName}`;
-  return writeUsdPackage(new Map([[overlayName, edited.buffer], ...entries]));
+  return writeUsdPackage(new Map([[outputRoot, edited.buffer], ...entries]));
+}
+
+function isUsdGroup(fields?: Record<string, unknown>) {
+  return (
+    !!fields &&
+    fields.active !== false &&
+    fields.instanceable !== true &&
+    !fields.references &&
+    !fields.payload &&
+    ['', 'Xform', 'Scope', 'SkelRoot'].includes(String(fields.typeName ?? ''))
+  );
+}
+
+function checkUsdParent(specs: UsdSpecs, parent: string) {
+  for (let ancestor = parent; ancestor; ancestor = ancestor.slice(0, ancestor.lastIndexOf('/'))) {
+    if (!isUsdGroup(specs[ancestor]?.fields))
+      throw new Error(`Choose an active USD group as the parent: ${ancestor}.`);
+  }
 }
 
 function editParts(
   text: string,
   edit: UsdPartEdit,
   specs: Awaited<ReturnType<typeof loadUsdStage>>['layer']['specsByPath'],
+  reference?: (path: string) => string | undefined,
 ) {
   const { primPath: path } = edit;
   const parent = path.slice(0, path.lastIndexOf('/'));
@@ -284,18 +384,7 @@ function editParts(
       throw new Error('Choose a USD part below the stage default prim.');
     return authorActive(text, path, edit.restore === true);
   }
-  for (let ancestor = parent; ancestor; ancestor = ancestor.slice(0, ancestor.lastIndexOf('/'))) {
-    const fields = specs[ancestor]?.fields;
-    if (
-      !fields ||
-      fields.active === false ||
-      fields.instanceable === true ||
-      fields.references ||
-      fields.payload ||
-      !['Xform', 'Scope', 'SkelRoot', ''].includes(fields.typeName ?? '')
-    )
-      throw new Error(`Choose an active USD group as the parent: ${ancestor}.`);
-  }
+  checkUsdParent(specs, parent);
   if (edit.kind === 'add_usd_part') {
     if (existing) throw new Error(`A USD prim already exists: ${path}.`);
     return insertPart(text, parent, makeUsdPart(edit));
@@ -309,7 +398,7 @@ function editParts(
     specs[destination]
   )
     throw new Error('Choose an unused USD name for the copy.');
-  return insertPart(text, parent, duplicateUsdPart(edit, specs));
+  return insertPart(text, parent, duplicateUsdPart(edit, specs, reference));
 }
 
 function editProperties(
@@ -317,7 +406,16 @@ function editProperties(
   edit: UsdPrimEdit,
   specs: Awaited<ReturnType<typeof loadUsdStage>>['layer']['specsByPath'],
 ) {
-  const { primPath: path, color, visible, translation, rotationDegrees, scale, dimensions } = edit;
+  const {
+    primPath: path,
+    color,
+    visible,
+    translation,
+    rotationDegrees,
+    scale,
+    dimensions,
+    materialPath,
+  } = edit;
   const prim = specs[path];
   if (prim?.specType !== 6)
     throw new Error(`USD prim not found in the composed root layer: ${path}.`);
@@ -327,6 +425,27 @@ function editProperties(
   const transform =
     translation !== undefined || rotationDegrees !== undefined || scale !== undefined;
   const type = prim.fields.typeName;
+  if (materialPath !== undefined) {
+    if (color !== undefined) throw new Error('Choose a material or a display color.');
+    if (!geometry.has(type) || type === 'Points')
+      throw new Error('Choose a USD mesh or geometric primitive for material assignment.');
+    if (!isUsdMaterial(specs, materialPath))
+      throw new Error('Choose an existing active USD material.');
+    const binding = attribute('material:binding');
+    const targets = binding?.targetPaths?.explicitItems ?? binding?.targetPaths;
+    if (
+      (binding && (!Array.isArray(targets) || targets.length !== 1)) ||
+      Object.keys(specs).some(
+        (key) =>
+          key.startsWith(`${path}.material:binding:`) ||
+          (key.startsWith(`${path}/`) && specs[key].fields.typeName === 'GeomSubset'),
+      )
+    )
+      throw new Error(
+        'USD material assignment requires a mesh without subset or purpose-specific bindings.',
+      );
+    set('material:binding', 'rel', `<${materialPath}>`);
+  }
   if (visible !== undefined) {
     const authored = attribute('visibility');
     if (authored?.timeSamples) throw new Error('USD visibility is animated.');
@@ -396,10 +515,13 @@ function editProperties(
     )
       throw new Error('This USD prim already has a conflicting Tesseract adjustment.');
     const angles = (rotationDegrees ?? [0, 0, 0]).map((value) => (value * Math.PI) / 180);
+    const scales = Array.isArray(scale) ? scale : [scale ?? 1, scale ?? 1, scale ?? 1];
+    if (scales.length !== 3 || scales.some((value) => !Number.isFinite(value) || value <= 0))
+      throw new Error('Use positive finite USD scales.');
     const delta = new Matrix4().compose(
       new Vector3(...(translation ?? [0, 0, 0])),
       new Quaternion().setFromEuler(new Euler(angles[0], angles[1], angles[2], 'ZYX')),
-      new Vector3().setScalar(scale ?? 1),
+      new Vector3(scales[0], scales[1], scales[2]),
     );
     if (prior) delta.multiply(new Matrix4().fromArray(prior.default));
     if (
@@ -421,5 +543,26 @@ function editProperties(
   }
   if (!opinions.size) throw new Error('Choose a USD prim edit.');
 
-  return author(text, path, opinions);
+  const authored = author(text, path, opinions);
+  return materialPath === undefined ? authored : authorMaterialBindingSchema(authored, path);
+}
+
+function isUsdMaterial(specs: UsdSpecs, path: string) {
+  if (!usdPrimPath.test(path) || specs[path]?.fields.typeName !== 'Material') return false;
+  for (let ancestor = path; ancestor; ancestor = ancestor.slice(0, ancestor.lastIndexOf('/')))
+    if (specs[ancestor]?.fields.active === false) return false;
+  return true;
+}
+
+export async function listUsdMaterials(
+  data: ArrayBuffer,
+  name: string,
+  loadAsset: (path: string) => Promise<ArrayBuffer>,
+) {
+  const { layer } = await loadUsdStage(data, loadAsset, name);
+  const specs = layer.specsByPath;
+  const paths = Object.keys(specs)
+    .filter((path) => isUsdMaterial(specs, path))
+    .sort();
+  return { paths: paths.slice(0, 100), total: paths.length };
 }

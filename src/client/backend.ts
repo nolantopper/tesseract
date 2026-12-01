@@ -44,12 +44,27 @@ let bridge: App | undefined;
 let displayMode: McpUiDisplayMode = 'inline';
 let modelContext: ModelContext | undefined;
 let pendingHostFile: AbortController | undefined;
-let reloadHostFile: ((saved?: { file: File; etag: string }) => Promise<void>) | undefined;
+let reloadHostFile:
+  ((saved?: { file?: File; etag: string; previousId: string }) => Promise<void>) | undefined;
 let hostFile:
-  { id: string; uri: string; name: string; writable?: boolean; etag?: string } | undefined;
+  | {
+      id: string;
+      uri: string;
+      name: string;
+      writable?: boolean;
+      etag?: string;
+      writeRevision?: string;
+    }
+  | undefined;
 let hostWatch:
   { uri: string; supported: Promise<boolean>; subscribed: boolean; changed: boolean } | undefined;
 export const artifactChangedEvent = 'tesseract-artifact-changed';
+export const fileSaveEvent = 'tesseract-file-save';
+type FileSavePhase = { state: 'saving' | 'saved' } | { state: 'error'; message: string };
+export type FileSaveStatus = {
+  artifact: Artifact;
+  operation: symbol;
+} & FileSavePhase;
 
 function stopWatchingHostFile() {
   const watch = hostWatch;
@@ -97,11 +112,13 @@ export function cancelHostFile() {
 }
 
 export async function connect(
-  onArtifact: (a: Artifact) => void,
+  onArtifact: (a: Artifact, savedFrom?: string) => void,
   onTheme: (theme: string) => void,
   onError: (message: string) => void,
   onPicker: () => void,
   onDisplayMode: (fullscreen: boolean, available: boolean) => void,
+  canSwitchFile: () => boolean,
+  flushText: (signal: AbortSignal) => Promise<void>,
 ) {
   const { App, applyHostStyleVariables } = await import('@modelcontextprotocol/ext-apps');
   const app = new App(
@@ -131,21 +148,29 @@ export async function connect(
       if (args && 'file' in args) onError('Tesseract couldn’t read this file from Codex.');
       return;
     }
+    if (!canSwitchFile()) return;
     pendingRestore?.abort();
     const { name, resourceUri } = input.data.file;
     hostFile = undefined;
     watchHostFile(app, resourceUri);
-    const showHostFile = (artifact: Artifact, writable?: boolean, etag?: string) => {
-      hostFile = { id: artifact.id, uri: resourceUri, name, writable, etag };
-      onArtifact(artifact);
-    };
     reloadHostFile = async (saved) => {
+      const showHostFile = (artifact: Artifact, writable?: boolean, etag?: string) => {
+        hostFile = {
+          id: artifact.id,
+          uri: resourceUri,
+          name,
+          writable,
+          etag,
+          writeRevision: writable ? artifact.revision : undefined,
+        };
+        onArtifact(artifact, saved?.previousId);
+      };
       pendingHostFile?.abort();
       pendingHostFile = new AbortController();
       const { signal } = pendingHostFile;
       let inspectionError: unknown;
       try {
-        if (saved) {
+        if (saved?.file) {
           const artifact = await openLocalFile(saved.file, signal);
           if (signal.aborted) releaseLocalFile(artifact);
           else showHostFile(artifact, true, saved.etag);
@@ -159,7 +184,16 @@ export async function connect(
             );
             if (/\.mcap$/i.test(name) && !artifact.mcap)
               throw new Error(artifact.warning ?? 'No indexed MCAP summary was returned.');
-            if (!signal.aborted) showHostFile(artifact);
+            if (signal.aborted) return;
+            // Writable ZIPs offer text editing as soon as a supported entry opens.
+            if (/\.(zip|cbz)$/i.test(name) && artifact.size <= previewLimit) {
+              const active = { id: artifact.id, uri: resourceUri, name };
+              hostFile = active;
+              await confirmHostFileWriteAccess(artifact, signal);
+              if (!signal.aborted && hostFile === active) onArtifact(artifact, saved?.previousId);
+            } else {
+              showHostFile(artifact);
+            }
             return;
           } catch (error) {
             signal.throwIfAborted();
@@ -201,6 +235,7 @@ export async function connect(
     const data = result.structuredContent;
     const parsed = artifactResponse.safeParse(data);
     if (parsed.success) {
+      if (!canSwitchFile()) return;
       cancelHostFile();
       pendingRestore?.abort();
       const controller = new AbortController();
@@ -238,6 +273,20 @@ export async function connect(
   };
   app.onhostcontextchanged = applyContext;
   app.onteardown = async () => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => {
+          const error = new Error('Text is still saving.');
+          controller.abort(error);
+          reject(error);
+        }, 5000);
+      });
+      await Promise.race([flushText(controller.signal), deadline]);
+    } finally {
+      window.clearTimeout(timer);
+    }
     pendingRestore?.abort();
     cancelHostFile();
     window.dispatchEvent(new Event('tesseract-teardown'));
@@ -362,14 +411,37 @@ const writeOutcome = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('too-large'), maxBytes: z.number() }),
 ]);
 
-export function canSaveHostFile(artifact: Artifact) {
-  return (
+export function canPrepareHostFileEdit(artifact: Artifact) {
+  return Boolean(
     hostFile?.id === artifact.id &&
     hostFile.writable !== false &&
     !artifact.entries &&
     artifact.size <= previewLimit &&
-    Boolean(bridge?.getHostCapabilities()?.experimental?.['openai/resource'])
+    Boolean(bridge?.getHostCapabilities()?.experimental?.['openai/resource']),
   );
+}
+
+export function canSaveHostFile(artifact: Artifact) {
+  return (
+    canPrepareHostFileEdit(artifact) &&
+    Boolean(hostFile?.writable && hostFile.writeRevision === artifact.revision && hostFile.etag)
+  );
+}
+
+export async function confirmHostFileWriteAccess(artifact: Artifact, signal?: AbortSignal) {
+  if (canSaveHostFile(artifact)) return true;
+  if (!canPrepareHostFileEdit(artifact) || artifact.id.startsWith('local-')) return false;
+  try {
+    const { active, etag } = await readHostSave(artifact, signal);
+    if (hostFile !== active) return false;
+    active.writable = true;
+    active.etag = etag;
+    active.writeRevision = artifact.revision;
+    return true;
+  } catch {
+    signal?.throwIfAborted();
+    return false;
+  }
 }
 
 function hostSaveTarget(artifact: Artifact) {
@@ -385,7 +457,7 @@ function hostSaveTarget(artifact: Artifact) {
 
 async function readHostSave(artifact: Artifact, signal?: AbortSignal) {
   const { app, active } = hostSaveTarget(artifact);
-  if (active.etag) {
+  if (active.etag && canSaveHostFile(artifact)) {
     const current = new Uint8Array(await readBytes(artifact, previewLimit, false, signal));
     return { app, active, current, etag: active.etag };
   }
@@ -405,40 +477,83 @@ async function readHostSave(artifact: Artifact, signal?: AbortSignal) {
     current.length !== original.length ||
     !current.every((byte, index) => byte === original[index])
   )
-    throw new Error('The file changed. Reload it before saving.');
+    throw new HostFileConflictError();
   return { app, active, current, etag: metadata.data.etag };
+}
+
+export class HostFileConflictError extends Error {
+  constructor() {
+    super('The file changed. Reload it before saving.');
+  }
 }
 
 async function writeHostSave(
   { app, active, etag }: ReturnType<typeof hostSaveTarget> & { etag: string },
   bytes: Uint8Array,
   signal?: AbortSignal,
+  artifact?: Artifact,
 ) {
   if (bytes.byteLength > previewLimit) throw new Error('Save limit is 64 MiB.');
   signal?.throwIfAborted();
   if (hostFile !== active) throw new Error('The open file changed before saving.');
-  const result = await app.request(
-    {
-      method: 'openai/resources/write',
-      params: { uri: active.uri, ifMatch: etag, blob: encodeBytes(bytes) },
-    },
-    writeOutcome,
-    { signal },
-  );
-  if (result.outcome === 'conflict') throw new Error('The file changed. Reload it before saving.');
-  if (result.outcome === 'too-large')
-    throw new Error(`Codex allows up to ${result.maxBytes} bytes per save.`);
+  const operation = Symbol();
+  const report = (status: FileSavePhase) => {
+    if (artifact && hostFile === active) {
+      window.dispatchEvent(
+        new CustomEvent<FileSaveStatus>(fileSaveEvent, {
+          detail: { artifact, operation, ...status },
+        }),
+      );
+    }
+  };
+  report({ state: 'saving' });
+  try {
+    const result = await app.request(
+      {
+        method: 'openai/resources/write',
+        params: { uri: active.uri, ifMatch: etag, blob: encodeBytes(bytes) },
+      },
+      writeOutcome,
+      { signal },
+    );
+    if (result.outcome === 'conflict' && result.etag !== etag) {
+      if (hostWatch?.uri === active.uri) hostWatch.changed = true;
+      throw new HostFileConflictError();
+    }
+    if (result.outcome === 'conflict')
+      throw new Error('The file changed. Reload it before saving.');
+    if (result.outcome === 'too-large')
+      throw new Error(`Codex allows up to ${result.maxBytes} bytes per save.`);
+    report({ state: 'saved' });
+    return result.etag;
+  } catch (error) {
+    report({
+      state: 'error',
+      message: error instanceof Error ? error.message : 'Couldn’t save file.',
+    });
+    throw error;
+  }
+}
+
+function reloadAfterSave(active: NonNullable<typeof hostFile>, bytes: Uint8Array, etag: string) {
   // Let the editor report success before the new revision invalidates its preview session.
   window.setTimeout(() => {
     if (hostFile !== active) return;
     const source = localFiles.get(active.id);
-    const saved = source && {
-      file: new File([bytes.slice()], active.name, { type: source.type }),
-      etag: result.etag,
-    };
-    void reloadHostFile?.(saved);
+    void reloadHostFile?.({
+      file: source && new File([bytes.slice()], active.name, { type: source.type }),
+      etag,
+      previousId: active.id,
+    });
   }, 0);
-  return { name: active.name, size: bytes.byteLength, outcome: result.outcome };
+  return { name: active.name, size: bytes.byteLength, outcome: 'saved' as const };
+}
+
+async function versionedHostSave(artifact: Artifact, signal?: AbortSignal) {
+  const target = hostSaveTarget(artifact);
+  return target.active.etag && canSaveHostFile(artifact)
+    ? { ...target, etag: target.active.etag }
+    : readHostSave(artifact, signal);
 }
 
 export async function saveHostFile(
@@ -447,12 +562,31 @@ export async function saveHostFile(
   signal?: AbortSignal,
 ) {
   const next = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (next.byteLength > previewLimit) throw new Error('Save limit is 64 MiB.');
-  const target = hostSaveTarget(artifact);
-  const pending = target.active.etag
-    ? { ...target, etag: target.active.etag }
-    : await readHostSave(artifact, signal);
-  return writeHostSave(pending, next, signal);
+  const pending = await versionedHostSave(artifact, signal);
+  const etag = await writeHostSave(pending, next, signal, artifact);
+  return reloadAfterSave(pending.active, next, etag);
+}
+
+export async function saveTextHostFile(
+  artifact: Artifact,
+  bytes: Uint8Array<ArrayBuffer>,
+  signal: AbortSignal,
+) {
+  if (bytes.byteLength > previewLimit) throw new Error('Save limit is 64 MiB.');
+  const pending = await versionedHostSave(artifact, signal);
+  const { active } = pending;
+  const next = await openLocalFile(new File([bytes], active.name), signal);
+  try {
+    if (next.format.id !== artifact.format.id) throw new Error('The edit changed the file format.');
+    const etag = await writeHostSave(pending, bytes, signal);
+    signal.throwIfAborted();
+    if (hostFile !== active) throw new Error('The open file changed while saving.');
+    hostFile = { ...active, id: next.id, etag, writable: true, writeRevision: next.revision };
+    return next;
+  } catch (error) {
+    releaseLocalFile(next);
+    throw error;
+  }
 }
 
 export async function patchHostFile(
@@ -478,7 +612,8 @@ export async function patchHostFile(
   next.set(current.subarray(0, offset));
   next.set(replacement, offset);
   next.set(current.subarray(end), offset + replacement.length);
-  return writeHostSave(pending, next, signal);
+  const etag = await writeHostSave(pending, next, signal, artifact);
+  return reloadAfterSave(pending.active, next, etag);
 }
 
 export function canRefreshArtifact(artifact: Artifact) {
@@ -497,7 +632,11 @@ export function hasPendingArtifactUpdate(artifact: Artifact) {
   return hostFile?.id === artifact.id && hostWatch?.changed === true;
 }
 
-export async function state(artifact: Artifact, signal: AbortSignal): Promise<Artifact> {
+export async function state(
+  artifact: Artifact,
+  signal: AbortSignal,
+  canApply?: () => boolean,
+): Promise<Artifact> {
   const watch = hostFile?.id === artifact.id ? hostWatch : undefined;
   if (watch) watch.changed = false;
   try {
@@ -508,6 +647,13 @@ export async function state(artifact: Artifact, signal: AbortSignal): Promise<Ar
         signal,
       );
       const current = artifactResponse.parse(result).artifact;
+      if (
+        watch &&
+        current.revision !== artifact.revision &&
+        /\.(zip|cbz)$/i.test(current.name) &&
+        canApply?.() !== false
+      )
+        await confirmHostFileWriteAccess(current, signal);
       return artifact.initialMcapLayout && current.revision === artifact.revision
         ? { ...current, initialMcapLayout: artifact.initialMcapLayout }
         : current;
@@ -541,11 +687,17 @@ export async function state(artifact: Artifact, signal: AbortSignal): Promise<Ar
       releaseLocalFile(next);
       return artifact;
     }
+    if (canApply?.() === false) {
+      if (watch) watch.changed = true;
+      releaseLocalFile(next);
+      return artifact;
+    }
     hostFile = {
       ...active,
       id: next.id,
       etag,
       writable: 'blob' in content && Boolean(metadata?.writable && etag),
+      writeRevision: next.revision,
     };
     return next;
   } catch (error) {

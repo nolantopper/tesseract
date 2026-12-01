@@ -34,6 +34,13 @@ Set `TESSERACT_FFMPEG` to an executable path if FFmpeg is outside your PATH. The
 
 ## Check the release
 
-Run `npm run release` on the target platform to build a ZIP for that operating system and CPU. The script downloads the pinned Node.js distribution, checks its SHA-256 digest, and packages the executable and license. The smoke test starts the staged MCP server with the bundled runtime on an isolated PATH.
+Run `npm run release` on the target platform to build a ZIP for that operating system and CPU. The script downloads the pinned Node.js distribution, checks its SHA-256 digest, and packages the executable and license. The smoke test starts the staged MCP server with the bundled runtime on an isolated PATH. The Apple silicon CI job also verifies the checksum, unpacks the ZIP, starts the packaged server, and uploads the verified ZIP and checksum as workflow artifacts.
 
-For file registration changes, also install that ZIP using the [desktop instructions](README.md#install-in-codex-desktop) and check that Codex opens the format in the native panel.
+From the source checkout, run `node scripts/check-release.mjs /path/to/extracted/tesseract` to repeat the unpacked server check on the target platform.
+
+Before publishing the Apple silicon ZIP, install that ZIP on a clean Codex Desktop setup using the [desktop instructions](README.md#install-in-codex-desktop). Repeat the checks after upgrading from the previous public version when one is available.
+
+1. Ask Codex to open `bench-vise.glb`. Orbit the model and double-click a part. Confirm the selected part appears in chat context.
+2. Open a copy of `bench-vise.glb` from the Codex file sidebar. Ask Codex to recolor a part and show the draft before saving. Check that **Save copy** leaves the original unchanged. Save the draft and reopen the file to check the change.
+3. Ask Codex to open `robot.mcap`. Open a topic and double-click a graph point or message. Confirm the shared context has the expected topic and timestamp.
+4. Open the Tesseract picker and preview a file outside the configured folders. For file registration changes, also check that the changed format opens and renders in the native file panel.

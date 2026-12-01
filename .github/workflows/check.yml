@@ -18,3 +18,32 @@ jobs:
         run: npm run test:browser
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
+  package-macos:
+    name: Check the Apple silicon ZIP
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run release
+      - name: Verify the unpacked ZIP
+        working-directory: release
+        shell: bash
+        run: |
+          shopt -s nullglob
+          archives=(tesseract-*-darwin-arm64.zip)
+          test "${#archives[@]}" -eq 1
+          archive="${archives[0]}"
+          shasum -a 256 -c "$archive.sha256"
+          destination="$(mktemp -d "$RUNNER_TEMP/tesseract-package.XXXXXX")"
+          unzip -q "$archive" -d "$destination"
+          node ../scripts/check-release.mjs "$destination/tesseract"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tesseract-darwin-arm64
+          path: release/tesseract-*-darwin-arm64.zip*
+          if-no-files-found: error
+          compression-level: 0

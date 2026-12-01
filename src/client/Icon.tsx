@@ -17,9 +17,13 @@ const paths = {
     </>
   ),
   check: <path d="m4.5 10 3.5 3.5 7.5-7.5" />,
-  edit: (
-    <path d="m11.7 4.6 3.7 3.7M3.5 16.5l.9-4 9.3-9.3a1.4 1.4 0 0 1 2 0l1.1 1.1a1.4 1.4 0 0 1 0 2l-9.3 9.3-4 .9Z" />
+  clock: (
+    <>
+      <circle cx="10" cy="10" r="6.5" />
+      <path d="M10 6.5V10l2.5 1.5" />
+    </>
   ),
+  spinner: <path d="M16.5 10a6.5 6.5 0 1 1-6.5-6.5" />,
   download: <path d="M10 3v9m-3.5-3.5L10 12l3.5-3.5M4 12.5V16h12v-3.5" />,
   expand: <path d="M7 3H3v4m10-4h4v4m0 6v4h-4m-6 0H3v-4" />,
   collapse: <path d="M3 7h4V3m6 0v4h4m0 6h-4v4m-6 0v-4H3" />,

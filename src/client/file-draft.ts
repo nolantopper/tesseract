@@ -3,6 +3,7 @@ import type { Artifact } from '../shared/types';
 import {
   canDownloadArtifact,
   canSaveHostFile,
+  confirmHostFileWriteAccess,
   downloadArtifact,
   openLocalFile,
   readBytes,
@@ -23,20 +24,35 @@ interface Draft {
   owner: Artifact;
   source: Artifact;
   preview: Artifact;
+  autoSave: boolean;
 }
 
 export interface DraftControls {
-  stage: (file: Artifact, prepare: PrepareDraft, signal?: AbortSignal) => Promise<unknown>;
-  finish: (file: Artifact, decision: DraftDecision, signal?: AbortSignal) => Promise<unknown>;
-  review: (
+  hasTextDraft: () => boolean;
+  hasFileDraft: () => boolean;
+  stage: (
     file: Artifact,
-  ) => { status: DraftStatus; canSave: boolean; canCopy: boolean } | undefined;
+    prepare: PrepareDraft,
+    signal?: AbortSignal,
+    previewOnly?: boolean,
+  ) => Promise<unknown>;
+  finish: (file: Artifact, decision: DraftDecision, signal?: AbortSignal) => Promise<unknown>;
+  review: (file: Artifact) =>
+    | {
+        status: DraftStatus;
+        autoSave: boolean;
+        canSave: boolean;
+        canCopy: boolean;
+        source: Artifact;
+      }
+    | undefined;
 }
 
 export function useFileDraft(
   owner: Artifact | undefined,
   source: Artifact | undefined,
   viewport: RefObject<HTMLElement | null>,
+  textDirty: RefObject<boolean>,
 ) {
   const [pending, setPending] = useState(false);
   const [stored, setDraft] = useState<Draft>();
@@ -87,6 +103,7 @@ export function useFileDraft(
 
   const controls = useMemo<DraftControls>(() => {
     function begin(signal?: AbortSignal) {
+      if (textDirty.current) throw new Error('Wait for text changes in the viewer to autosave.');
       if (operation.current) throw new Error('A file edit is already in progress.');
       const controller = new AbortController();
       const stopped = AbortSignal.any([
@@ -111,7 +128,9 @@ export function useFileDraft(
       return current;
     }
     return {
-      async stage(file, prepare, signal) {
+      hasTextDraft: () => textDirty.current,
+      hasFileDraft: () => Boolean(active.current.draft || operation.current),
+      async stage(file, prepare, signal, previewOnly) {
         const { owner, source } = verify(file);
         if (!owner || !source || file.entries) throw new Error('Open a file to edit.');
         const stopped = begin(signal);
@@ -119,15 +138,25 @@ export function useFileDraft(
           const bytes = await prepare(file, stopped, source);
           verify(file, stopped);
           if (bytes.byteLength > hostPreviewLimit) throw new Error('Edit limit is 64 MiB.');
+          const writable = await confirmHostFileWriteAccess(source, stopped);
+          verify(file, stopped);
           const preview = await openLocalFile(new File([bytes], source.name), stopped);
           try {
             const current = verify(file, stopped);
             if (preview.format.id !== source.format.id)
               throw new Error('The edit changed the file format.');
-            const next = { owner, source, preview };
+            const autoSave =
+              writable &&
+              (previewOnly === undefined ? (current.draft?.autoSave ?? true) : !previewOnly);
+            const next = { owner, source, preview, autoSave };
             active.current = { ...current, draft: next, status: 'loading' };
             setDraft(next);
-            return { status: 'staged', name: preview.name, size: preview.size };
+            return {
+              status: 'staged',
+              name: preview.name,
+              size: preview.size,
+              ...(autoSave && { autoSave }),
+            };
           } catch (error) {
             releaseLocalFile(preview);
             throw error;
@@ -170,9 +199,15 @@ export function useFileDraft(
       review(file) {
         const { draft, status } = active.current;
         if (draft?.preview !== file) return;
-        return { status, canSave: canSaveHostFile(draft.source), canCopy: canDownloadArtifact() };
+        return {
+          status,
+          autoSave: draft.autoSave,
+          canSave: canSaveHostFile(draft.source),
+          canCopy: canDownloadArtifact(),
+          source: draft.source,
+        };
       },
     };
-  }, []);
+  }, [textDirty]);
   return { draft, controls, status, pending };
 }

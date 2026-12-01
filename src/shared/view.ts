@@ -8,6 +8,8 @@ const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 export const maxModelParts = 200;
 export const maxModelJoints = 128;
 const xyz = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]);
+const modelAxesPlacement = z.enum(['off', 'corner', 'origin']);
+export type ModelAxesPlacement = z.infer<typeof modelAxesPlacement>;
 export const selectedFace = z.object({
   kind: z.enum(['surface', 'planar', 'triangle']),
   index: z.number().int().nonnegative(),
@@ -112,6 +114,9 @@ export const viewerContext = z.discriminatedUnion('kind', [
     highlightedPart: objectId.optional(),
     joints: z.array(modelJoint).max(maxModelJoints).optional(),
     canRotate: z.literal(true).optional(),
+    stlBounds: z.object({ min: xyz, max: xyz }).optional(),
+    objBounds: z.object({ min: xyz, max: xyz }).optional(),
+    axes: modelAxesPlacement.optional(),
   }),
   z.object({
     kind: z.literal('mcap'),
@@ -146,6 +151,16 @@ const rotateModel = z
   .object({ kind: z.literal('rotate_model'), axis: z.enum(['x', 'y', 'z']) })
   .strict();
 export const modelEditAction = z.discriminatedUnion('kind', [setColor, setFaceColor, rotateModel]);
+const modelCameraAction = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('fit_model') }),
+  z.strictObject({
+    kind: z.literal('zoom_model'),
+    direction: z.enum(['in', 'out']),
+    factor: z.number().gt(1).max(4).optional().describe('Zoom multiplier. Defaults to 1.25.'),
+  }),
+  z.strictObject({ kind: z.literal('focus_model_part'), objectId }),
+]);
+export type ModelCameraAction = z.infer<typeof modelCameraAction>;
 export const previewViewAction = z.discriminatedUnion('kind', [
   setColor,
   z
@@ -156,6 +171,8 @@ export const previewViewAction = z.discriminatedUnion('kind', [
     })
     .strict(),
   z.object({ kind: z.literal('clear_highlight') }).strict(),
+  z.strictObject({ kind: z.literal('set_model_axes'), placement: modelAxesPlacement }),
+  ...modelCameraAction.options,
   z.object({ kind: z.literal('measure_faces') }).strict(),
   z
     .object({ kind: z.literal('set_joint'), jointId: objectId, value: z.number().finite() })
@@ -259,6 +276,14 @@ export function validateViewAction(context: ViewerContext | null, action: ViewAc
     case 'clear_highlight':
       if (context?.kind !== 'model') throw new Error('Open a model to clear its highlight.');
       return;
+    case 'set_model_axes':
+      if (context?.kind !== 'model') throw new Error('Open a 3D model to show its axes.');
+      return;
+    case 'fit_model':
+    case 'zoom_model':
+      if (context?.kind !== 'model') throw new Error('Open a 3D model to change its camera.');
+      return;
+    case 'focus_model_part':
     case 'highlight_part':
       if (
         context?.kind !== 'model' ||

@@ -1,19 +1,16 @@
 import { useState, type KeyboardEvent } from 'react';
 import type { ViewerProps } from '../../shared/types';
-import { canSaveHostFile, saveHostFile } from '../backend';
 import { Icon } from '../Icon';
 import Select from '../Select';
-import EditValue from './EditValue';
 import { useStructuredPreview } from './use-structured-preview';
 import type { TablePreview } from './structured';
 import './structured.css';
 
 export default function TableViewer({ artifact, onShareItem, sharedItemId }: ViewerProps) {
-  const { data, loading, error, inspect, edit } = useStructuredPreview<TablePreview>(artifact);
+  const { data, loading, error, inspect } = useStructuredPreview<TablePreview>(artifact);
   const [filter, setFilter] = useState('');
   const [selected, setSelected] = useState('');
   const [column, setColumn] = useState(-1);
-  const [editing, setEditing] = useState(false);
   if (!data)
     return (
       <div className="empty" role={error ? 'alert' : 'status'}>
@@ -26,17 +23,9 @@ export default function TableViewer({ artifact, onShareItem, sharedItemId }: Vie
     .map((values, index) => ({ values, index: data.offset + index }))
     .filter(({ values }) => !query || values.some((cell) => cell?.toLowerCase().includes(query)));
   const dataset = data.table ? `table-${data.tables.indexOf(data.table)}` : 'parquet';
-  const selectedRow = rows.find(({ index }) => `${dataset}:${index}` === selected);
-  const editable =
-    canSaveHostFile(artifact) && selectedRow
-      ? data.edits?.[selectedRow.index - data.offset]
-      : undefined;
-  const editableColumns = editable?.types.flatMap((type, index) => (type ? [index] : [])) ?? [];
-  const activeColumn = editableColumns.includes(column) ? column : editableColumns[0];
   const select = (id: string, cell = -1) => {
     setSelected(id);
     setColumn(cell);
-    setEditing(false);
   };
   const share = (index: number, values: (string | null)[]) => {
     const id = `${dataset}:${index}`;
@@ -120,53 +109,7 @@ export default function TableViewer({ artifact, onShareItem, sharedItemId }: Vie
             <Icon name="chevron" />
           </button>
         </div>
-        {activeColumn !== undefined && !editing && (
-          <button
-            type="button"
-            className="icon-button"
-            title="Edit cell"
-            aria-label="Edit cell"
-            disabled={loading}
-            onClick={() => setEditing(true)}
-          >
-            <Icon name="edit" />
-          </button>
-        )}
       </div>
-      {editing && editable && selectedRow && data.table && activeColumn !== undefined && (
-        <div className="array-editor">
-          <div className="structured-controls">
-            <Select
-              aria-label="Column"
-              value={activeColumn}
-              onChange={(event) => setColumn(Number(event.target.value))}
-            >
-              {editableColumns.map((index) => (
-                <option key={index} value={index}>
-                  {data.columns[index].name}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <EditValue
-            key={`${selected}:${activeColumn}`}
-            label="Cell value"
-            value={selectedRow.values[activeColumn] ?? ''}
-            onClose={() => setEditing(false)}
-            onSave={async (value) => {
-              const edited = await edit({
-                table: {
-                  table: data.table!,
-                  column: data.columns[activeColumn].name,
-                  rowId: editable.rowId,
-                  value,
-                },
-              });
-              await saveHostFile(artifact, edited);
-            }}
-          />
-        </div>
-      )}
       {error && (
         <div className="preview-note" role="alert">
           {error}

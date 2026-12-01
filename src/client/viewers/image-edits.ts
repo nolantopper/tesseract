@@ -1,10 +1,6 @@
 import { rotateJpeg, rotatePng } from './image-orientation';
 import { checkedPixels } from './raster';
 
-export function canRotateImage(format: string) {
-  return ['jpg', 'jpeg', 'png', 'webp'].includes(format);
-}
-
 export function rotateImage(data: ArrayBuffer, format: string) {
   const bytes = new Uint8Array(data);
   if (format === 'png') return rotatePng(bytes, 1);

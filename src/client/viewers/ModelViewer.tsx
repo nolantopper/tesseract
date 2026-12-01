@@ -1,5 +1,6 @@
 import { measurementUnit, measureInWorker } from './measure-faces';
-import type { FaceMeasurement } from '../../shared/view';
+import type { FaceMeasurement, ModelAxesPlacement, ModelCameraAction } from '../../shared/view';
+import { createModelAxes } from './model-axes';
 import { partBounds } from './model-bounds';
 import { scrollModelCamera, surfaceScrollScale } from './model-scroll';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -9,35 +10,20 @@ import type { GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
-import cadWorkerUrl from './cad.worker?worker&url';
-import advancedWorkerUrl from './advanced.worker?worker&url';
-import ModelWorker from './model.worker?worker&inline';
-import {
-  cadSurfaces,
-  objectFromParts,
-  partsFromObject,
-  disposeModel,
-  type Part,
-} from './model-parts';
-import { parseMeshAsset } from './mesh-assets';
-import { parsePrintModel } from './print-model';
-import { joinAssetReference } from '../../shared/asset-path';
+import { cadSurfaces, disposeModel } from './model-parts';
+import { loadModelPreview } from './model-preview';
 import type { ViewerProps } from '../../shared/types';
 import { maxModelParts, selectionKey, type SelectedPart } from '../../shared/view';
 import {
   readBytes,
-  cadDecoder,
-  embeddedParserWorker,
   canDownloadArtifact,
-  canSaveHostFile,
+  canPrepareHostFileEdit,
   downloadArtifact,
   saveHostFile,
-  readAsset as readWorkspaceAsset,
 } from '../backend';
 import { repaintGlb, repaintGltf, type GlbPaint } from './glb-edits';
 import { isRotatableMesh, rotateMeshSource, type RotationAxis } from './mesh-edits';
 import { editStepFile } from './step-file';
-import { Icon } from '../Icon';
 import { buildPose, type Joint, type JointHandle } from './model-joints';
 import { dragJoint } from './model-joint-drag';
 import {
@@ -47,7 +33,6 @@ import {
   worldFaceVertices,
   type FacePatch,
 } from './model-faces';
-import './model-edit.css';
 
 type PaintablePart = Omit<GlbPaint, 'color'> & {
   mesh: T.Mesh;
@@ -97,6 +82,8 @@ export default function ModelViewer({
     ((ids: [string, string], signal?: AbortSignal) => Promise<FaceMeasurement>) | undefined
   >(undefined);
   const pointAtPart = useRef<((id?: string) => string) | undefined>(undefined);
+  const setAxes = useRef<((placement: ModelAxesPlacement) => string) | undefined>(undefined);
+  const changeCamera = useRef<((action: ModelCameraAction) => string) | undefined>(undefined);
   const changePose = useRef<((jointId?: string, value?: number) => string) | undefined>(undefined);
   const updateChatHighlight = useRef<((ids?: readonly string[]) => void) | undefined>(undefined);
   const handledCommand = useRef<string | undefined>(undefined);
@@ -104,38 +91,13 @@ export default function ModelViewer({
   const [error, setError] = useState('');
   const [emptyScene, setEmptyScene] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [showEditor, setShowEditor] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [editError, setEditError] = useState('');
   useLayoutEffect(() => {
     callbacks.current = { onSelect, onDeselect, onShareSelection, onSaveCopy, onContext };
   }, [onContext, onSelect, onDeselect, onShareSelection, onSaveCopy]);
   useEffect(() => {
     const host = mount.current!;
     const abort = new AbortController();
-    const resources: (() => void)[] = [];
-    const assets = new Map<string, Promise<ArrayBuffer>>();
-    let assetBytes = artifact.size;
-    const loadAsset = async (path: string) => {
-      abort.signal.throwIfAborted();
-      let pending = assets.get(path);
-      if (!pending) {
-        if (assets.size >= 64) throw new Error('Model exceeds the 64 linked asset limit.');
-        pending = (
-          readAsset
-            ? readAsset(path, abort.signal)
-            : readWorkspaceAsset(artifact, path, abort.signal)
-        ).then((bytes) => {
-          assetBytes += bytes.byteLength;
-          if (assetBytes > 64 * 1024 * 1024)
-            throw new Error('Model and linked assets exceed 64 MiB.');
-          return bytes;
-        });
-        assets.set(path, pending);
-      }
-      return (await pending).slice(0);
-    };
-    let worker: Worker | undefined;
+    let releaseModel: (() => void) | undefined;
     let renderer: T.WebGLRenderer;
     try {
       renderer = new T.WebGLRenderer({
@@ -163,7 +125,12 @@ export default function ModelViewer({
     camera.position.set(1, 0.7, 1);
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = false;
-    const render = () => renderer.render(scene, camera);
+    const axes = createModelAxes(renderer.domElement);
+    let axesPlacement: ModelAxesPlacement = 'off';
+    const render = () => {
+      renderer.render(scene, camera);
+      axes.draw(axesPlacement, camera, radius);
+    };
     const box = new T.Box3(),
       center = new T.Vector3();
     let radius = 1;
@@ -282,10 +249,10 @@ export default function ModelViewer({
     applyAccent();
     const paintable = new Map<string, PaintablePart>();
     const colors = new Map<string, string>();
+    // Keep direct-edit callbacks available while an indexed file awaits a write grant.
+    const canPrepareEdit = canPrepareHostFileEdit(artifact);
     const editStep =
-      artifact.format.id === 'step' &&
-      artifact.size <= 8 * 1024 * 1024 &&
-      canSaveHostFile(artifact);
+      artifact.format.id === 'step' && artifact.size <= 8 * 1024 * 1024 && canPrepareEdit;
     let source: ArrayBuffer | undefined;
     const resize = () => {
       const width = Math.max(1, host.clientWidth),
@@ -297,17 +264,21 @@ export default function ModelViewer({
     };
     const observer = new ResizeObserver(resize);
     observer.observe(host);
-    function fit() {
+    function placeCamera(target: T.Vector3, distance: number) {
       lookOrigin = undefined;
       const direction = camera.position.clone().sub(orbit.target).normalize();
-      const distance =
-        radius / Math.sin(T.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect);
-      camera.position.copy(center).addScaledVector(direction, distance * 1.2);
-      camera.near = Math.max(radius / 10000, 0.00001);
-      camera.far = Math.max(radius * 1000, 100);
-      camera.updateProjectionMatrix();
-      orbit.target.copy(center);
+      if (!direction.lengthSq()) camera.getWorldDirection(direction).negate();
+      camera.position.copy(target).addScaledVector(direction, distance);
+      orbit.target.copy(target);
       if (!orbit.update()) render();
+    }
+    function fit(target = center, framingRadius = radius) {
+      const distance =
+        framingRadius / Math.sin(T.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect);
+      camera.near = Math.max(framingRadius / 10000, 0.00001);
+      camera.far = Math.max(radius * 1000, distance * 2, 100);
+      camera.updateProjectionMatrix();
+      placeCamera(target, distance * 1.2);
     }
     function removePart(id: string, highlight: Highlight) {
       highlight.dispose();
@@ -321,8 +292,6 @@ export default function ModelViewer({
       publishContext();
       const parts = [...selected.values()].map(({ part }) => resolvePart(part));
       const last = parts.at(-1);
-      setShowEditor(false);
-      setEditError('');
       if (!last) {
         renderer.domElement.removeAttribute('data-selected-part');
         callbacks.current.onDeselect?.(artifact);
@@ -491,9 +460,19 @@ export default function ModelViewer({
     }
     function choose(id: string, target: Target, point: T.Vector3, additive: boolean) {
       const { object, face } = target;
-      if (!additive && selected.has(id)) return;
-      if (!additive) clearSelection();
       const existing = selected.get(id);
+      if (!additive && existing) {
+        if (face && ['stl', 'obj'].includes(artifact.format.id)) {
+          existing.part = {
+            ...existing.part,
+            coordinates: point.toArray(),
+            localCoordinates: object.worldToLocal(point.clone()).toArray(),
+          };
+          publishSelection();
+        }
+        return;
+      }
+      if (!additive) clearSelection();
       if (existing) removePart(id, existing.highlight);
       else if (selected.size < maxModelParts) {
         const highlight = highlightTarget(target, false);
@@ -706,6 +685,19 @@ export default function ModelViewer({
     canvas.addEventListener('lostpointercapture', pointerCancel);
     canvas.addEventListener('pointerup', pointerUp);
     function publishContext() {
+      const format = artifact.format.id;
+      const mesh = meshes.length === 1 && ['stl', 'obj'].includes(format) && meshes[0];
+      let meshBounds;
+      if (mesh instanceof T.Mesh) {
+        const geometry = mesh.geometry;
+        if (!geometry.boundingBox) geometry.computeBoundingBox();
+        const bounds = geometry.boundingBox;
+        if (bounds && !bounds.isEmpty()) {
+          const min = bounds.min.toArray();
+          const max = bounds.max.toArray();
+          if (min.every(Number.isFinite) && max.every(Number.isFinite)) meshBounds = { min, max };
+        }
+      }
       const visible = new Set(
         [...followed].flatMap((id) => {
           const target = targetById(id);
@@ -724,9 +716,12 @@ export default function ModelViewer({
       }
       callbacks.current.onContext?.({
         kind: 'model',
+        axes: axesPlacement,
         ...(pointed && { highlightedPart: pointed.id }),
         joints: pose?.read(),
         ...(rotateModel.current && { canRotate: true }),
+        ...(meshBounds &&
+          (format === 'stl' ? { stlBounds: meshBounds } : { objBounds: meshBounds })),
         objects: [...visible].map((object) => {
           const id: string = object.userData.viewerId;
           const part = paintable.get(id);
@@ -857,7 +852,7 @@ export default function ModelViewer({
           return `Saved face ${faceIndex + 1} color.`;
         };
       const format = artifact.format.id;
-      if (isRotatableMesh(format) && artifact.size <= 8 * 1024 * 1024 && canSaveHostFile(artifact))
+      if (isRotatableMesh(format) && artifact.size <= 8 * 1024 * 1024 && canPrepareEdit)
         rotateModel.current = async (axis, requestedSignal) => {
           const signal = editSignal(requestedSignal);
           const bytes = await readBytes(artifact, undefined, false, signal);
@@ -875,6 +870,54 @@ export default function ModelViewer({
       }
       canvas.setAttribute('aria-keyshortcuts', shortcuts);
       canvas.setAttribute('aria-description', description.join(' '));
+      setAxes.current = (placement) => {
+        axesPlacement = placement;
+        render();
+        publishContext();
+        if (placement === 'off') return 'Hidden model axes.';
+        return placement === 'corner'
+          ? 'Showing model axes in the top-right corner.'
+          : 'Showing model axes at the origin.';
+      };
+      changeCamera.current = (action) => {
+        if (activePointer !== undefined)
+          throw new Error('Finish the drag before moving the camera.');
+        switch (action.kind) {
+          case 'fit_model':
+            fit();
+            return 'Fit the whole model.';
+          case 'zoom_model': {
+            const factor = action.factor ?? 1.25;
+            const distance = camera.position.distanceTo(orbit.target);
+            const next = action.direction === 'in' ? distance / factor : distance * factor;
+            const limit = action.direction === 'in' ? camera.near * 2 : camera.far * 0.5;
+            const clamped =
+              action.direction === 'in' ? Math.max(next, limit) : Math.min(next, limit);
+            if (action.direction === 'in' ? clamped >= distance : clamped <= distance)
+              return `Reached the zoom-${action.direction} limit.`;
+            placeCamera(orbit.target, clamped);
+            return `Zoomed ${action.direction}.`;
+          }
+          case 'focus_model_part': {
+            const object = targetById(action.objectId)?.object;
+            if (!object || !isVisible(object))
+              throw new Error('That part is unavailable in this preview.');
+            object.updateWorldMatrix(true, false);
+            const bounded =
+              object instanceof T.SkinnedMesh || object instanceof T.InstancedMesh
+                ? object
+                : object.geometry;
+            if (!bounded.boundingBox || object instanceof T.SkinnedMesh)
+              bounded.computeBoundingBox();
+            const bounds = new T.Box3().copy(bounded.boundingBox!).applyMatrix4(object.matrixWorld);
+            if (bounds.isEmpty() || !Number.isFinite(bounds.min.length() + bounds.max.length()))
+              throw new Error('That part has no usable bounds.');
+            const sphere = bounds.getBoundingSphere(new T.Sphere());
+            fit(sphere.center, Math.max(sphere.radius, 0.001));
+            return `Focused on ${partName(object)}.`;
+          }
+        }
+      };
       fit();
       publishContext();
       if (captureRef) {
@@ -890,7 +933,7 @@ export default function ModelViewer({
           for (const { highlight } of selected.values()) highlight.group.visible = false;
           for (const highlight of contextHighlights.values()) highlight.group.visible = false;
           try {
-            renderer.render(scene, camera);
+            render();
             const canvas = document.createElement('canvas');
             const scale = Math.min(1, 480 / Math.max(original.width, original.height));
             canvas.width = Math.max(1, Math.round(original.width * scale));
@@ -900,6 +943,8 @@ export default function ModelViewer({
             context.fillStyle = getComputedStyle(document.documentElement).backgroundColor;
             context.fillRect(0, 0, canvas.width, canvas.height);
             context.drawImage(original, 0, 0, canvas.width, canvas.height);
+            const overlay = axes.canvas();
+            if (overlay) context.drawImage(overlay, 0, 0, canvas.width, canvas.height);
             const image = canvas.toDataURL('image/jpeg', 0.78);
             if (image.length < 200 * 1024) return image;
           } finally {
@@ -972,127 +1017,24 @@ export default function ModelViewer({
         setLoading(false);
       }
     };
-    readBytes(artifact, undefined, false, abort.signal)
-      .then(async (data) => {
-        if (abort.signal.aborted) return;
-        const { id: format } = artifact.format;
-        if (format === '3mf' || format === 'amf') {
-          const parsed = await parsePrintModel(format, data, abort.signal);
-          resources.push(parsed.release);
-          addRoot(parsed.object);
-        } else if (['glb', 'gltf', 'dae'].includes(format)) {
-          const parsed = await parseMeshAsset(format, data, loadAsset, abort.signal);
-          if (abort.signal.aborted) {
-            parsed.release();
-            disposeModel(parsed.object);
-            return;
+    loadModelPreview(artifact, readAsset, abort.signal)
+      .then((model) => {
+        if ('empty' in model) {
+          if (!abort.signal.aborted) {
+            publishContext();
+            setEmptyScene(true);
+            setLoading(false);
           }
-          resources.push(parsed.release);
-          if (format === 'glb' || (format === 'gltf' && canSaveHostFile(artifact))) source = data;
-          addRoot(parsed.object, parsed.parser);
-        } else {
-          const decoder = ['step', 'iges', 'brep'].includes(format)
-            ? 'cad'
-            : format === '3dm'
-              ? 'rhino'
-              : ['laz', 'ifc'].includes(format)
-                ? format
-                : undefined;
-          const wasm = decoder ? await cadDecoder(abort.signal, decoder) : undefined;
-          if (abort.signal.aborted) return;
-          const advanced = ['3dm', 'ifc', 'fbx', '3ds', 'dxf'].includes(format);
-          worker = advanced
-            ? await embeddedParserWorker(advancedWorkerUrl, abort.signal)
-            : decoder
-              ? await embeddedParserWorker(cadWorkerUrl, abort.signal)
-              : new ModelWorker();
-          if (abort.signal.aborted) {
-            worker.terminate();
-            return;
-          }
-          const timer = window.setTimeout(() => {
-            worker?.terminate();
-            fail(new Error('Model parsing exceeded 20 seconds.'));
-          }, 20000);
-          worker.onmessage = async (
-            event: MessageEvent<{
-              type?: string;
-              requestId: number;
-              path: string;
-              data: ArrayBuffer;
-              format: string;
-              parts?: Part[];
-              empty?: boolean;
-              joints?: Joint[];
-              error?: string;
-            }>,
-          ) => {
-            if (event.data.type === 'asset' || event.data.type === 'mesh') {
-              const { type, requestId, path } = event.data;
-              try {
-                if (type === 'asset') {
-                  const data = await loadAsset(path);
-                  if (!abort.signal.aborted) worker?.postMessage({ requestId, data }, [data]);
-                } else {
-                  const loadMeshAsset = (uri: string) => {
-                    if (!path) return loadAsset(uri);
-                    return loadAsset(joinAssetReference(path, uri));
-                  };
-                  const parsed = await parseMeshAsset(
-                    event.data.format,
-                    event.data.data,
-                    loadMeshAsset,
-                    abort.signal,
-                  );
-                  try {
-                    const parts = partsFromObject(parsed.object);
-                    if (!abort.signal.aborted) worker?.postMessage({ requestId, parts });
-                  } finally {
-                    parsed.release();
-                    disposeModel(parsed.object);
-                  }
-                }
-              } catch (error) {
-                if (!abort.signal.aborted)
-                  worker?.postMessage({
-                    requestId,
-                    error: error instanceof Error ? error.message : 'Couldn’t load model asset.',
-                  });
-              }
-              return;
-            }
-            clearTimeout(timer);
-            worker?.terminate();
-            if (abort.signal.aborted) return;
-            if (event.data.error) return fail(new Error(event.data.error));
-            if (event.data.empty) {
-              publishContext();
-              setEmptyScene(true);
-              setLoading(false);
-              return;
-            }
-            try {
-              const group = objectFromParts(event.data.parts ?? []);
-              addRoot(group, undefined, event.data.joints);
-            } catch (e) {
-              fail(e);
-            }
-          };
-          worker.onerror = (event) => {
-            clearTimeout(timer);
-            worker?.terminate();
-            fail(
-              new Error(
-                `Model parser failed. ${event.message || 'This host may not permit parsing workers.'}`,
-              ),
-            );
-          };
-          worker.postMessage(
-            { data, format: artifact.format.id, name: artifact.name, wasm },
-            wasm ? [data, wasm] : [data],
-          );
-          abort.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+          return;
         }
+        if (abort.signal.aborted) {
+          model.release?.();
+          disposeModel(model.object);
+          return;
+        }
+        releaseModel = model.release;
+        if (artifact.format.id === 'glb' || canPrepareEdit) source = model.source;
+        addRoot(model.object, model.parser, model.joints);
       })
       .catch(fail);
     const key = (e: KeyboardEvent) => {
@@ -1166,8 +1108,7 @@ export default function ModelViewer({
       cancelAnimationFrame(hoverFrame);
       finishPointer();
       abort.abort();
-      worker?.terminate();
-      for (const release of resources) release();
+      releaseModel?.();
       observer.disconnect();
       themeObserver.disconnect();
       colorScheme.removeEventListener('change', applyAccent);
@@ -1191,6 +1132,9 @@ export default function ModelViewer({
       for (const highlight of contextHighlights.values()) highlight.dispose();
       pointed?.highlight.dispose();
       pointAtPart.current = undefined;
+      setAxes.current = undefined;
+      changeCamera.current = undefined;
+      axes.clear();
       measureFaces.current = undefined;
       contextFill.dispose();
       outline.dispose();
@@ -1235,7 +1179,17 @@ export default function ModelViewer({
           message = pointAtPart.current(selectionKey(action));
         else if (action.kind === 'clear_highlight' && pointAtPart.current)
           message = pointAtPart.current();
-        else if (action.kind === 'set_joint' && changePose.current)
+        else if (action.kind === 'set_model_axes' && setAxes.current)
+          message = setAxes.current(action.placement);
+        else if (
+          (action.kind === 'fit_model' ||
+            action.kind === 'zoom_model' ||
+            action.kind === 'focus_model_part') &&
+          changeCamera.current
+        ) {
+          command.signal?.throwIfAborted();
+          message = changeCamera.current(action);
+        } else if (action.kind === 'set_joint' && changePose.current)
           message = changePose.current(action.jointId, action.value);
         else if (action.kind === 'set_color' && paint.current)
           message = await paint.current(
@@ -1260,51 +1214,10 @@ export default function ModelViewer({
       }
     })();
   }, [command, loading, onCommandResult]);
-  async function saveEdit(edit: () => Promise<string> | undefined) {
-    if (saving) return;
-    setSaving(true);
-    setEditError('');
-    try {
-      const pending = edit();
-      if (!pending) throw new Error('This edit is no longer available.');
-      await pending;
-      setShowEditor(false);
-    } catch (error) {
-      setEditError(error instanceof Error ? error.message : 'Could not save the model.');
-    } finally {
-      setSaving(false);
-    }
-  }
-
   return (
     <div className="model-view" aria-busy={loading}>
       <div className="model-canvas" ref={mount} hidden={!!error || emptyScene} />
       <div className="model-announcement" ref={announcement} role="status" />
-      {rotateModel.current && !loading && !error && (
-        <div className="model-edit-controls">
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Edit model"
-            title="Edit model"
-            aria-expanded={showEditor}
-            onClick={() => setShowEditor(!showEditor)}
-          >
-            <Icon name="edit" />
-          </button>
-          {showEditor && (
-            <button
-              type="button"
-              disabled={saving}
-              title="Rotate 90° around Y and save"
-              onClick={() => void saveEdit(() => rotateModel.current?.('y'))}
-            >
-              Rotate 90°
-            </button>
-          )}
-          {editError && <span role="alert">{editError}</span>}
-        </div>
-      )}
       {loading && (
         <div className="overlay" role="status">
           Loading model…

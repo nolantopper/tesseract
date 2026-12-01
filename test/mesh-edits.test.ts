@@ -4,7 +4,11 @@ import test from 'node:test';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { parsePcd } from '../src/client/viewers/pcd.ts';
-import { rotateMeshSource, transformStlSource } from '../src/client/viewers/mesh-edits.ts';
+import {
+  rotateMeshSource,
+  transformObjSource,
+  transformStlSource,
+} from '../src/client/viewers/mesh-edits.ts';
 
 const decode = (value: ArrayBuffer | Uint8Array) => new TextDecoder().decode(value);
 
@@ -31,6 +35,29 @@ function arrayBuffer(value: string | Uint8Array) {
     ? new TextEncoder().encode(value).buffer
     : new Uint8Array(value).buffer;
 }
+
+test('OBJ translation and scale leave normals, UVs, and material assignments intact', () => {
+  const source = arrayBuffer(
+    'mtllib test.mtl\nv 2 1 -1 0.5 0.5 0.5\nvn 0 0 1\nvt .5 .5\nusemtl finish\nf 1/1/1 1/1/1 1/1/1\n',
+  );
+  const output = transformObjSource(source, { translation: [1, -3, 0], scale: 2 });
+  assert.equal(decode(output), decode(source).replace('v 2 1 -1', 'v 5 -1 -2'));
+  assert.throws(
+    () => transformObjSource(arrayBuffer('v 2 1 -1 0.5\n'), { translation: [1, 0, 0] }),
+    /weighted OBJ/,
+  );
+  const diagonal = decode(
+    transformObjSource(arrayBuffer('v 1 0 0\n'), {
+      rotation: { axis: 'z', degrees: 45 },
+    }),
+  )
+    .trim()
+    .split(' ')
+    .slice(1)
+    .map(Number);
+  assert.ok(Math.abs(diagonal[0] - Math.SQRT1_2) < 1e-12);
+  assert.ok(Math.abs(diagonal[1] - Math.SQRT1_2) < 1e-12);
+});
 
 test('ASCII PLY rotation preserves vertex colors, whitespace, and binary-independent face topology', () => {
   const original = readFileSync('samples/pyramid.ply', 'utf8');

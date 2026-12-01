@@ -11,14 +11,14 @@ const number = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 const negate = (value: string) =>
   value.startsWith('-') ? value.slice(1) : '-' + value.replace(/^\+/, '');
 
-type StlTransform = {
+type MeshTransform = {
   rotation?: { axis: RotationAxis; degrees: number };
   translation?: [number, number, number];
   scale?: number;
 };
 
 // Apply scale and rotation about the mesh origin, then translate only its vertices.
-export function transformStlSource(bytes: ArrayBuffer, transform: StlTransform): ArrayBuffer {
+function meshTransform(transform: MeshTransform, format: 'STL' | 'OBJ') {
   const { rotation, translation = [0, 0, 0], scale = 1 } = transform;
   if (
     !Number.isFinite(scale) ||
@@ -27,7 +27,7 @@ export function transformStlSource(bytes: ArrayBuffer, transform: StlTransform):
     Array.from(translation).some((value) => !Number.isFinite(value)) ||
     (rotation && (!Object.hasOwn(axes, rotation.axis) || !Number.isFinite(rotation.degrees)))
   )
-    throw new Error('Use a positive STL scale and finite rotation and translation values.');
+    throw new Error(`Use a positive ${format} scale and finite rotation and translation values.`);
 
   const angle = rotation ? rotation.degrees % 360 : 0;
   const [a, b] = axes[rotation?.axis ?? 'x'];
@@ -69,8 +69,13 @@ export function transformStlSource(bytes: ArrayBuffer, transform: StlTransform):
       }
     }
     if (point.some((value) => !Number.isFinite(Math.fround(value))))
-      throw new Error('An STL coordinate exceeds float32 range.');
+      throw new Error(`A ${format} coordinate exceeds float32 range.`);
   };
+  return { editTuple, a, b, angle, movesVertices };
+}
+
+export function transformStlSource(bytes: ArrayBuffer, transform: MeshTransform): ArrayBuffer {
+  const { editTuple, a, b, angle, movesVertices } = meshTransform(transform, 'STL');
 
   if (bytes.byteLength >= 84) {
     const source = new DataView(bytes);
@@ -132,28 +137,50 @@ export function transformStlSource(bytes: ArrayBuffer, transform: StlTransform):
   return new TextEncoder().encode(output).buffer;
 }
 
-// Edit source coordinates so faces, groups, material references, and STL attributes survive.
-export function rotateMeshSource(bytes: ArrayBuffer, format: RotatableMesh, axis: RotationAxis) {
-  const [a, b] = axes[axis];
-  if (format === 'ply' || format === 'pcd') return rotateCloud(bytes, format, a, b);
-  if (format === 'stl') return transformStlSource(bytes, { rotation: { axis, degrees: 90 } });
-
+// Preserve face indices and all other OBJ records when transforming vertex coordinates.
+export function transformObjSource(bytes: ArrayBuffer, transform: MeshTransform) {
+  const { editTuple, a, b, angle, movesVertices } = meshTransform(transform, 'OBJ');
   const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  if (/^[\t ]*(?:call|csh)(?=[\t ])/m.test(source))
-    throw new Error('An OBJ with external instructions cannot be rotated.');
-  const records = /^([\t \uFEFF]*v(?:n)?[\t ]+)([^\r\n]*)/gm;
-  let touched = false;
-  const output = source.replace(records, (_, prefix: string, tail: string) => {
+  if (/^[\t \uFEFF]*(?:call|csh)(?=[\t ])/m.test(source) || /\\[\t ]*(?:\r?\n|\r)/.test(source))
+    throw new Error('OBJ transforms require inline vertices on single lines.');
+  const records = /^([\t \uFEFF]*(v|vn)[\t ]+)([^\r\n]*)/gm;
+  let hasVertex = false;
+  const output = source.replace(records, (_, prefix: string, kind: string, tail: string) => {
     const fields = /^(\S+)([\t ]+)(\S+)([\t ]+)(\S+)(.*)$/.exec(tail);
     const values = fields && [fields[1], fields[3], fields[5]];
     if (!fields || !values || values.some((value) => !number.test(value)))
-      throw new Error('A mesh coordinate could not be rotated.');
-    [values[a], values[b]] = [negate(values[b]), values[a]];
-    touched = true;
+      throw new Error('An OBJ coordinate could not be read.');
+    const normal = kind === 'vn';
+    if (!normal) {
+      hasVertex = true;
+      const extra = fields[6].split('#', 1)[0].trim().split(/\s+/).filter(Boolean);
+      if (movesVertices && extra.length === 1 && Number(extra[0]) !== 1)
+        throw new Error('Translating or scaling weighted OBJ vertices is unsupported.');
+    }
+    const original = values.map(Number);
+    const point = original.slice();
+    editTuple(point, normal);
+    if ((angle === 90 || angle === -270) && (normal || !movesVertices)) {
+      [values[a], values[b]] = [negate(values[b]), values[a]];
+    } else {
+      for (let i = 0; i < 3; i++) {
+        if (!Object.is(original[i], point[i]))
+          values[i] = Object.is(point[i], -0) ? '-0' : String(point[i]);
+      }
+    }
     return prefix + values[0] + fields[2] + values[1] + fields[4] + values[2] + fields[6];
   });
-  if (!touched) throw new Error('This mesh has no editable coordinates.');
+  if (!hasVertex) throw new Error('This OBJ has no editable vertices.');
   return new TextEncoder().encode(output);
+}
+
+export function rotateMeshSource(bytes: ArrayBuffer, format: RotatableMesh, axis: RotationAxis) {
+  const [a, b] = axes[axis];
+  if (format === 'ply' || format === 'pcd') return rotateCloud(bytes, format, a, b);
+  const transform = { rotation: { axis, degrees: 90 } };
+  return format === 'stl'
+    ? transformStlSource(bytes, transform)
+    : transformObjSource(bytes, transform);
 }
 
 type Field = { name: string; size: number; float?: boolean };

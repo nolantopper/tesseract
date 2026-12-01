@@ -2,13 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { embeddedParserWorker, readAsset, readRange } from '../backend';
 import structuredWorkerUrl from './structured.worker?worker&url';
-import type {
-  StructuredEdit,
-  StructuredOutput,
-  StructuredRequest,
-  WorkerInput,
-  WorkerOutput,
-} from './structured';
+import type { StructuredOutput, StructuredRequest, WorkerInput, WorkerOutput } from './structured';
 
 export function useStructuredPreview<T extends StructuredOutput>(
   artifact: ViewerProps['artifact'],
@@ -18,7 +12,6 @@ export function useStructuredPreview<T extends StructuredOutput>(
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const send = useRef<(request: StructuredRequest) => void>(undefined);
-  const edit = useRef<(request: StructuredEdit) => Promise<Uint8Array>>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -26,15 +19,11 @@ export function useStructuredPreview<T extends StructuredOutput>(
     let worker: Worker | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let bytes = 0;
-    let pendingEdit:
-      { resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void } | undefined;
     const stop = () => {
       clearTimeout(timer);
       controller.abort();
       worker?.terminate();
       send.current = undefined;
-      edit.current = undefined;
-      pendingEdit?.reject(new Error('The file preview closed before the edit finished.'));
     };
     const fail = (message: string) => {
       stop();
@@ -59,14 +48,7 @@ export function useStructuredPreview<T extends StructuredOutput>(
         const post = (response: WorkerInput, transfer: Transferable[] = []) =>
           parser.postMessage(response, transfer);
         parser.onmessage = async ({ data: result }: MessageEvent<WorkerOutput>) => {
-          if (signal.aborted) return;
-          if (result.kind === 'edit') {
-            clearTimeout(timer);
-            if (result.bytes) pendingEdit?.resolve(result.bytes);
-            else pendingEdit?.reject(new Error(result.error ?? 'Couldn’t edit the file.'));
-            pendingEdit = undefined;
-            return;
-          }
+          if (signal.aborted || result.kind === 'edit') return;
           if (result.kind === 'result' || result.kind === 'error') {
             clearTimeout(timer);
             setLoading(false);
@@ -108,24 +90,12 @@ export function useStructuredPreview<T extends StructuredOutput>(
         };
         parser.onerror = () => fail('Preview worker unavailable.');
         send.current = (request) => {
-          if (pendingEdit) return;
           bytes = 0;
           setLoading(true);
           setError('');
           schedule();
           post({ kind: 'inspect', format: artifact.format.id, size: artifact.size, request });
         };
-        edit.current = (request) =>
-          new Promise((resolve, reject) => {
-            if (pendingEdit) {
-              reject(new Error('Another file edit is in progress.'));
-              return;
-            }
-            pendingEdit = { resolve, reject };
-            bytes = 0;
-            schedule();
-            post({ kind: 'edit', format: artifact.format.id, size: artifact.size, edit: request });
-          });
         send.current({});
       })
       .catch((error: unknown) => {
@@ -139,7 +109,5 @@ export function useStructuredPreview<T extends StructuredOutput>(
     loading,
     error,
     inspect: (request: StructuredRequest) => send.current?.(request),
-    edit: (request: StructuredEdit) =>
-      edit.current?.(request) ?? Promise.reject(new Error('The preview is unavailable.')),
   };
 }

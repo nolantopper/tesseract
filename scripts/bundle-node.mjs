@@ -5,7 +5,7 @@ import { chmod, cp, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { unzipSync } from 'fflate';
 
-const version = '24.22.3';
+export const bundledNodeVersion = '24.22.3';
 // Published SHA-256 values from https://nodejs.org/dist/v24.22.3/SHASUMS256.txt.
 const checksums = {
   'darwin-arm64': 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd',
@@ -21,9 +21,9 @@ export async function bundleNode(stage, temporary) {
   const target = `${windows ? 'win' : process.platform}-${process.arch}`;
   const checksum = checksums[target];
   assert.ok(checksum, `No bundled Node.js distribution for ${target}.`);
-  const distribution = `node-v${version}-${target}`;
+  const distribution = `node-v${bundledNodeVersion}-${target}`;
   const archive = `${distribution}.${windows ? 'zip' : 'tar.gz'}`;
-  const response = await fetch(`https://nodejs.org/dist/v${version}/${archive}`, {
+  const response = await fetch(`https://nodejs.org/dist/v${bundledNodeVersion}/${archive}`, {
     signal: AbortSignal.timeout(120_000),
   });
   if (!response.ok) throw new Error(`Could not download ${archive}: HTTP ${response.status}.`);
@@ -51,5 +51,5 @@ export async function bundleNode(stage, temporary) {
     await cp(join(temporary, license), join(runtime, 'LICENSE'));
     await chmod(join(runtime, executable), 0o755);
   }
-  return { target, executable, version: `v${version}` };
+  return { target, executable };
 }

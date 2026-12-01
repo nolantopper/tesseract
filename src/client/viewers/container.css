@@ -6,9 +6,11 @@
   display: none;
 }
 .file-breadcrumbs {
+  --breadcrumb-height: 24px;
   display: flex;
   align-items: center;
   min-width: 0;
+  block-size: calc(var(--breadcrumb-height) + 2px);
   flex-shrink: 0;
   overflow-x: auto;
   padding: 1px 2px;
@@ -28,7 +30,7 @@
 }
 .file-list .file-breadcrumbs button {
   min-width: 0;
-  min-height: 24px;
+  min-height: var(--breadcrumb-height);
   padding: 1px 4px;
   color: var(--muted);
   font-size: inherit;
@@ -43,14 +45,4 @@
   padding-inline: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.archive-edit-actions {
-  position: absolute;
-  inset-block-start: 8px;
-  inset-inline-end: 8px;
-  z-index: 2;
-  max-width: calc(100% - 16px);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
 }

@@ -9,23 +9,20 @@ import {
 } from 'react';
 import type { Artifact, ViewerProps } from '../../shared/types';
 import { indexZip, readZipEntry, type ZipEntry } from '../../shared/zip';
+import { editZipMember } from '../../shared/zip-member-edit';
 import { packageAssetPaths, resolveAssetPath } from '../../shared/asset-path';
-import { renameGzipEntry, renameTarEntry, renameZipEntry } from '../../shared/archive-edits';
 import {
-  canSaveHostFile,
   embeddedParserWorker,
   openLocalFile,
   openPath,
   readBytes,
   readRange,
   releaseLocalFile,
-  saveHostFile,
 } from '../backend';
 import { resolveViewer } from '../registry';
 import ArchiveWorker from './archive.worker?worker&inline';
 import extendedArchiveWorkerUrl from './extended-archive.worker?worker&url';
 import { Icon } from '../Icon';
-import InlineRename from '../InlineRename';
 import './container.css';
 
 type ZipIndex = Awaited<ReturnType<typeof indexZip>>;
@@ -33,7 +30,7 @@ type ArchiveRequest =
   { data: ArrayBuffer; kind: string; name: string } | { data: ArrayBuffer; zipEntry: ZipEntry };
 type ArchiveResponse = { error?: string; entries?: Record<string, Uint8Array>; data?: ArrayBuffer };
 type Row = { path: string; directory: boolean; name?: string; source?: string };
-type SelectedEntry = { path: string; artifact: Artifact; source: string };
+type SelectedEntry = { path: string; artifact: Artifact; source: string; viewKey: string };
 
 async function runArchiveWorker(request: ArchiveRequest, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -91,6 +88,7 @@ export default function ContainerViewer({
   onPreview,
   breadcrumbs = [],
   readAsset: _parentReadAsset,
+  textEditor,
   ...viewerProps
 }: ViewerProps) {
   const [zip, setZip] = useState<ZipIndex>();
@@ -106,10 +104,6 @@ export default function ContainerViewer({
   const pendingEntry = useRef<AbortController>(undefined);
   const requestedFocus = useRef<{ path?: string }>(undefined);
   const workspaceFolder = folders.at(-1) ?? (artifact.entries ? artifact : undefined);
-  const canRename =
-    !workspaceFolder &&
-    canSaveHostFile(artifact) &&
-    /\.(zip|npz|tar|gz|gzip|tgz)$/i.test(artifact.name);
   const currentPath = workspaceFolder?.path ?? zipPath;
   const readArchive = (signal: AbortSignal) => (offset: number, length: number) =>
     readRange(artifact, offset, length, signal);
@@ -223,6 +217,7 @@ export default function ContainerViewer({
     setFilter('');
   };
   const showFolder = (index: number) => {
+    if (textEditor?.dirty) return;
     const source = selected?.source;
     const segments = (selected ? selected.source.split('/').slice(0, -1).join('/') : zipPath)
       .split('/')
@@ -325,6 +320,7 @@ export default function ContainerViewer({
   }, [artifact, selected, zip, packedEntries, contents, workspaceFolder]);
 
   const choose = async (row: Row) => {
+    if (textEditor?.dirty) return;
     pendingEntry.current?.abort();
     const abort = new AbortController();
     pendingEntry.current = abort;
@@ -363,6 +359,7 @@ export default function ContainerViewer({
           : path,
         artifact: child,
         source: path,
+        viewKey: `${child.id}:${child.revision}`,
       });
       temporaryFile = undefined;
     } catch (e) {
@@ -393,9 +390,40 @@ export default function ContainerViewer({
   };
   const Viewer = selected && resolveViewer(selected.artifact.format);
   const nested = selected?.artifact.format.kind === 'container';
+  const entry = selected && zip?.entries.get(selected.source);
+  const memberEditor =
+    textEditor &&
+    selected?.artifact.format.id === 'text' &&
+    /\.(zip|cbz)$/i.test(artifact.name) &&
+    zip?.simpleDirectory &&
+    entry &&
+    !(entry.flags & 9) &&
+    (entry.method === 0 || entry.method === 8)
+      ? {
+          ...textEditor,
+          save: async (bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) => {
+            const source = await readBytes(artifact, undefined, false, signal);
+            const updated = await editZipMember(source, selected.source, 'replace', bytes);
+            const child = await openLocalFile(new File([bytes], selected.source), signal);
+            try {
+              if (child.format.id !== selected.artifact.format.id)
+                throw new Error('The edit changed the file format.');
+              child.depth = selected.artifact.depth;
+              await textEditor.save(updated, signal, child);
+              setSelected({ ...selected, artifact: child });
+            } catch (error) {
+              releaseLocalFile(child);
+              throw error;
+            }
+          },
+        }
+      : undefined;
 
   return (
-    <div className="container-view">
+    <div
+      className="container-view"
+      aria-busy={!artifact.entries && (loading || (!zip && !packedEntries && !error))}
+    >
       <div className="container-layout" data-nested={nested || undefined}>
         <aside className="file-list" aria-label="Files" hidden={nested}>
           {!nested && (
@@ -408,7 +436,12 @@ export default function ContainerViewer({
                       {name}
                     </span>
                   ) : (
-                    <button type="button" title={name} onClick={navigate}>
+                    <button
+                      type="button"
+                      title={name}
+                      onClick={navigate}
+                      disabled={textEditor?.dirty}
+                    >
                       <span>{name}</span>
                     </button>
                   )}
@@ -443,6 +476,7 @@ export default function ContainerViewer({
                     aria-pressed={row.directory ? undefined : active}
                     data-path={row.path}
                     data-directory={row.directory || undefined}
+                    disabled={textEditor?.dirty}
                     title={row.path}
                     onClick={() => void choose(row)}
                   >
@@ -465,30 +499,6 @@ export default function ContainerViewer({
           )}
         </aside>
         <div className="file-preview">
-          {selected && canRename && (
-            <div className="archive-edit-actions">
-              <InlineRename
-                key={selected.source}
-                label="Rename archive entry"
-                value={leafName(selected.source)}
-                onSave={async (name) => {
-                  const bytes = await readBytes(artifact);
-                  let renamed: Uint8Array;
-                  if (artifact.format.id === 'tar')
-                    renamed = renameTarEntry(bytes, selected.source, name);
-                  else if (artifact.format.id === 'gz') renamed = renameGzipEntry(bytes, name);
-                  else
-                    renamed = await renameZipEntry(
-                      bytes,
-                      selected.source,
-                      name,
-                      artifact.format.id === 'npz',
-                    );
-                  await saveHostFile(artifact, renamed);
-                }}
-              />
-            </div>
-          )}
           {selected && Viewer ? (
             <Suspense
               fallback={
@@ -498,11 +508,12 @@ export default function ContainerViewer({
               }
             >
               <Viewer
-                key={`${selected.artifact.id}:${selected.artifact.revision}`}
+                key={selected.viewKey}
                 artifact={selected.artifact}
                 onContext={onContext}
                 onPreview={onPreview}
                 {...viewerProps}
+                textEditor={memberEditor}
                 readAsset={readSelectedAsset}
                 breadcrumbs={[...breadcrumbs, ...folderCrumbs]}
               />

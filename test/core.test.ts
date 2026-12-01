@@ -1,7 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, writeFile, symlink, rm, open, mkdir } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
@@ -51,6 +61,76 @@ test('workspace guard blocks traversal, sibling prefixes, symlinks, and director
     await assert.rejects(access.open('escape'), /outside/);
     await assert.rejects(access.open('.'), /regular files/);
     await assert.rejects(access.open('missing'));
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+test('relative workspace paths use the first match in configured order', async () => {
+  const temp = await mkdtemp(resolve(tmpdir(), 'tesseract-multiple-roots-'));
+  try {
+    const first = resolve(temp, 'first');
+    const second = resolve(temp, 'second');
+    const outside = resolve(temp, 'outside.txt');
+    await mkdir(first);
+    await mkdir(resolve(second, 'nested'), { recursive: true });
+    await writeFile(resolve(first, 'shared.txt'), 'first');
+    await writeFile(resolve(second, 'shared.txt'), 'second');
+    await writeFile(resolve(second, 'nested', 'second.txt'), 'second only');
+    await writeFile(outside, 'outside');
+    await symlink(outside, resolve(first, 'blocked.txt'));
+    await writeFile(resolve(second, 'blocked.txt'), 'second');
+    await symlink(outside, resolve(second, 'escape.txt'));
+    const store = new ArtifactStore(await FileAccess.create([first, second]));
+    assert.equal(
+      (await store.inspect('shared.txt')).path,
+      await realpath(resolve(first, 'shared.txt')),
+    );
+    assert.equal((await store.inspect('nested')).path, await realpath(resolve(second, 'nested')));
+    assert.equal(
+      (await store.inspect('nested/second.txt')).path,
+      await realpath(resolve(second, 'nested', 'second.txt')),
+    );
+    assert.equal(
+      (await store.inspect(resolve(second, 'shared.txt'))).path,
+      await realpath(resolve(second, 'shared.txt')),
+    );
+    await assert.rejects(store.inspect('blocked.txt'), /outside/);
+    await assert.rejects(store.inspect('escape.txt'), /outside/);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+test('workspace setup keeps samples and rejects a file path without modifying config', async () => {
+  const temp = await mkdtemp(resolve(tmpdir(), 'tesseract-configure-plugin-'));
+  try {
+    const first = resolve(temp, 'first project');
+    const second = resolve(temp, 'second project');
+    const scripts = resolve(temp, 'scripts');
+    const script = resolve(scripts, 'configure-plugin.mjs');
+    const config = resolve(temp, 'mcp.json');
+    await mkdir(first);
+    await mkdir(second);
+    await mkdir(scripts);
+    await copyFile(resolve('scripts/configure-plugin.mjs'), script);
+    await copyFile(resolve('mcp.json'), config);
+    const configure = (...args: string[]) =>
+      spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 3000 });
+    const before = await readFile(config, 'utf8');
+    const invalid = configure(first, config);
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /Workspace root must be a folder/);
+    assert.equal(await readFile(config, 'utf8'), before);
+    const success = configure(first, second);
+    assert.equal(success.status, 0, success.stderr);
+    assert.deepEqual(JSON.parse(await readFile(config, 'utf8')).mcpServers.tesseract.args, [
+      '${PLUGIN_ROOT}/dist/server/index.js',
+      '--root',
+      await realpath(first),
+      '--root',
+      await realpath(second),
+      '--root',
+      '${PLUGIN_ROOT}/samples',
+    ]);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

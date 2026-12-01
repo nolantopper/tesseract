@@ -28,6 +28,8 @@ const isCrate = (data: ArrayBuffer) => new TextDecoder().decode(data.slice(0, 8)
 const layerName = (path: string) => /\.(usd|usda|usdc)$/i.test(path);
 export const usdPrimPath = /^(?:\/[A-Za-z_][A-Za-z_0-9]*)+$/;
 export const usdAdjustment = 'xformOp:transform:tesseract';
+export const usdAssetRoot = 'tesseract:assetRoot';
+export const usdImportFolder = '__tesseract_imports';
 
 function applyTextPrimMetadata(tree: Record<string, unknown>, specs: UsdSpecs, parent = '') {
   for (const [key, value] of Object.entries(tree)) {
@@ -38,6 +40,12 @@ function applyTextPrimMetadata(tree: Record<string, unknown>, specs: UsdSpecs, p
     const fields = specs[path]?.fields;
     if (fields && (body.active === 'false' || body.active === 'true'))
       fields.active = body.active === 'true';
+    if (fields && body[`custom bool ${usdAssetRoot}`] === 'true') {
+      specs[`${path}.${usdAssetRoot}`] = {
+        specType: 1,
+        fields: { typeName: 'bool', default: true },
+      };
+    }
     applyTextPrimMetadata(body, specs, path);
   }
 }
@@ -92,6 +100,14 @@ class StaticUsdComposer extends USDComposer {
       if (!spec || spec.specType !== 6) continue;
       if (this.exposePaths && usdPrimPath.test(prim) && prim.length <= 4096)
         child.userData.usdPrimPath ??= prim;
+      if (
+        child.userData.usdPrimPath &&
+        this.specsByPath[`${prim}.${usdAssetRoot}`]?.fields.default === true
+      ) {
+        child.traverse((part) => {
+          if (part instanceof Mesh || part instanceof Points) part.userData.usdPrimPath = prim;
+        });
+      }
       if (spec.fields.typeName !== 'Points') continue;
       const positions = this.specsByPath[`${prim}.points`]?.fields.default as number[] | undefined;
       if (!positions?.length) continue;
@@ -271,6 +287,7 @@ export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name
   const layers = new Map<string, Layer>();
   const aliases = new Map<string, string>();
   let totalBytes = 0;
+  let hasAssetAttributes = false;
   const packaged = new Uint8Array(data)[0] === 0x50 && new Uint8Array(data)[1] === 0x4b;
   let rootName = name.split(/[\\/]/).at(-1) || 'scene.usd';
   if (packaged) {
@@ -330,6 +347,8 @@ export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name
         subLayers = [...String(header?.subLayers ?? '').matchAll(/@([^@]+)@/g)].map((m) => m[1]);
         // Treat authored overrides as sparse definitions so sublayer opinions can merge.
         layer = parser.parseData(text.replace(/^(\s*)over\s+/gm, '$1def '));
+        if (typeof header?.metersPerUnit === 'string')
+          layer.specsByPath['/'].fields.metersPerUnit = Number(header.metersPerUnit);
         applyTextPrimMetadata(tree, layer.specsByPath);
         for (const [path, spec] of Object.entries(layer.specsByPath)) {
           if (!Array.isArray(spec.fields.xformOpOrder)) continue;
@@ -342,6 +361,7 @@ export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name
       }
       validateLayer(layer);
       for (const [specPath, spec] of Object.entries(layer.specsByPath)) {
+        if (['asset', 'asset[]'].includes(spec.fields.typeName)) hasAssetAttributes = true;
         if (specPath.endsWith('.inputs:file')) {
           delete layer.specsByPath[specPath];
           warnings.add('USD texture images are not rendered; material colors are shown.');
@@ -392,7 +412,16 @@ export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name
   };
 
   const layer = await load(rootName, packaged ? undefined : data);
-  return { layer, rootName, rootKey: aliases.get(rootName)!, assets, warnings };
+  const layerPaths = new Map([...aliases].map(([path, alias]) => [alias, path]));
+  return {
+    layer,
+    rootName,
+    rootKey: aliases.get(rootName)!,
+    assets,
+    warnings,
+    layerPaths,
+    hasAssetAttributes,
+  };
 }
 
 export async function parseUsd(

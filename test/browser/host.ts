@@ -6,6 +6,7 @@ import { z } from 'zod';
 declare global {
   interface Window {
     callMcp: (params: { name: string; arguments?: Record<string, unknown> }) => Promise<any>;
+    closeArtifact: () => Promise<void>;
   }
 }
 async function start() {
@@ -178,10 +179,18 @@ async function start() {
       async ({ params }) => {
         if (params.uri !== fixture.fileResource.uri)
           throw new Error('Expected the opened file URI.');
-        if (
-          params.ifMatch !== String(resourceVersion) ||
-          document.documentElement.dataset.forceConflict
-        )
+        const { dataset } = document.documentElement;
+        if (dataset.externalBeforeWrite) {
+          fixture.fileResource.blob = dataset.externalBeforeWrite;
+          delete dataset.externalBeforeWrite;
+          resourceVersion++;
+        }
+        if (dataset.writeDelay) {
+          dataset.savingFile = 'true';
+          await new Promise((resolve) => setTimeout(resolve, Number(dataset.writeDelay)));
+          delete dataset.savingFile;
+        }
+        if (params.ifMatch !== String(resourceVersion) || dataset.forceConflict)
           return { outcome: 'conflict', etag: String(resourceVersion) };
         fixture.fileResource.blob = params.blob;
         resourceVersion++;
@@ -197,6 +206,10 @@ async function start() {
     await bridge.sendToolResult(fixture.result);
   };
   await bridge.connect(new PostMessageTransport(frame.contentWindow!, frame.contentWindow!));
+  window.closeArtifact = async () => {
+    await bridge.teardownResource({});
+    frame.remove();
+  };
   const policy =
     "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: data:; worker-src blob:; connect-src blob: data:";
   frame.srcdoc = fixture.html.replace(

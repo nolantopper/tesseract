@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { zipSync } from 'fflate';
 import { Box3, Mesh, MeshPhysicalMaterial, Points, Vector3 } from 'three';
-import { editUsdPrim } from '../src/client/viewers/usd-edits.js';
+import { editUsdPrim, listUsdMaterials } from '../src/client/viewers/usd-edits.js';
 import { readUsdPackage, writeUsdPackage } from '../src/client/viewers/usdz-edits.js';
 import { parseUsd } from '../src/client/viewers/usd.js';
 import { partsFromObject } from '../src/client/viewers/model-parts.js';
@@ -253,6 +253,63 @@ ${cube}
   assert.equal(meshes((await parseUsd(shown.buffer, missing)).object).length, 2);
 });
 
+test('USDZ applies independent axis scales and a native material binding while preserving assets', async () => {
+  const data = scene(`
+${cube}
+def Material "Finish"
+{
+    token outputs:surface.connect = </Finish/Shader.outputs:surface>
+    def Shader "Shader"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (0, 1, 0)
+        token outputs:surface
+    }
+}
+def Material "Inactive" (active = false) {}
+`);
+  const image = Uint8Array.of(0, 42, 255).buffer;
+  const source = writeUsdPackage(
+    new Map([
+      ['scene.usda', data],
+      ['textures/albedo.png', image],
+    ]),
+  );
+  assert.deepEqual(await listUsdMaterials(source.buffer, 'scene.usdz', missing), {
+    paths: ['/Finish'],
+    total: 1,
+  });
+  const result = await editUsdPrim(
+    source.buffer,
+    'scene.usdz',
+    {
+      primPath: '/body',
+      materialPath: '/Finish',
+      scale: [2, 3, 0.5],
+    },
+    missing,
+  );
+  const entries = await readUsdPackage(result.buffer);
+  assert.deepEqual(entries.get('textures/albedo.png'), image);
+  const layer = new TextDecoder().decode(entries.get('scene.usda'));
+  assert.match(layer, /prepend apiSchemas = \["MaterialBindingAPI"\]/);
+  assert.match(layer, /rel material:binding = <\/Finish>/);
+  const edited = await parseUsd(result.buffer, missing, 'scene.usdz');
+  const body = meshes(edited.object)[0];
+  assert.equal((body.material as MeshPhysicalMaterial).color.getHexString(), '00ff00');
+  assert.deepEqual(new Box3().setFromObject(body).getSize(new Vector3()).toArray(), [4, 6, 1]);
+  const rebound = await editUsdPrim(
+    result.buffer,
+    'scene.usdz',
+    {
+      primPath: '/body',
+      materialPath: '/Finish',
+    },
+    missing,
+  );
+  assert.deepEqual(rebound, result);
+});
+
 test('USDZ adds an override layer for USDC without changing the original crate or assets', async () => {
   const crate = Uint8Array.from(
     await readFile(new URL('./fixtures/simulation/usd-crate.usdc', import.meta.url)),
@@ -284,6 +341,156 @@ test('USDZ adds an override layer for USDC without changing the original crate o
   const editedCube = meshes(edited).find((mesh) => mesh.name === 'cube')!;
   assert.ok(Math.abs(center(editedCube).x - center(originalCube).x - 4) < 1e-7);
   assert.equal((editedCube.material as MeshPhysicalMaterial).color.getHexString(), 'ff0000');
+});
+
+test('USDZ imports and duplicates an embedded model with its authored units, axes, and assets', async () => {
+  const stage = scene(
+    `def Xform "Room"
+{
+}`,
+    '(\n    defaultPrim = "Room"\n    upAxis = "Y"\n    metersPerUnit = 0.25\n)',
+  );
+  const model = scene(
+    `def Xform "Model"
+{
+    def Cube "Seat"
+    {
+        double size = 2
+        double3 xformOp:scale = (1, 2, 3)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+        rel material:binding = </Model/Finish>
+    }
+    def Material "Finish"
+    {
+        token outputs:surface.connect = </Model/Finish/Shader.outputs:surface>
+        def Shader "Shader"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0, 1, 0)
+            token outputs:surface
+        }
+        def Shader "Texture"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @../images/finish.png@
+        }
+    }
+}`,
+    '(\n    defaultPrim = "Model"\n    upAxis = "Z"\n    metersPerUnit = 0.5\n)',
+  );
+  const texture = Uint8Array.of(12, 34, 56).buffer;
+  const source = writeUsdPackage(
+    new Map([
+      ['layers/asset.usda', model],
+      ['images/finish.png', texture],
+    ]),
+  );
+  const destination = writeUsdPackage(
+    new Map([
+      ['layers/room.usda', stage],
+      ['images/finish.png', new ArrayBuffer(1)],
+    ]),
+  );
+  const first = await editUsdPrim(
+    destination.buffer,
+    'room.usdz',
+    {
+      kind: 'import_usd_asset',
+      source: { name: 'chair.usdz', bytes: source.buffer },
+      name: 'Chair',
+      translation: [7, 3, -2],
+    },
+    missing,
+  );
+  const original = await readUsdPackage(first.buffer);
+  const root = new TextDecoder().decode(original.get('layers/room.usda'));
+  assert.match(
+    root,
+    /prepend references = @\.\.\/__tesseract_imports\/1\/layers\/asset.usda@<\/Model>/,
+  );
+  assert.deepEqual(original.get('__tesseract_imports/1/images/finish.png'), texture);
+  assert.deepEqual(original.get('__tesseract_imports/1/layers/asset.usda'), model);
+  assert.deepEqual(original.get('images/finish.png'), new ArrayBuffer(1));
+
+  const copy = await editUsdPrim(
+    first.buffer,
+    'room.usdz',
+    {
+      kind: 'duplicate_usd_part',
+      primPath: '/Room/Chair',
+      name: 'SecondChair',
+      translation: [8, 0, 0],
+    },
+    missing,
+  );
+  const entries = await readUsdPackage(copy.buffer);
+  assert.deepEqual([...entries.keys()], [...original.keys()]);
+  const preview = await parseUsd(copy.buffer, missing, 'room.usdz');
+  const pieces = meshes(preview.object);
+  assert.equal(pieces.length, 2);
+  assert.deepEqual(
+    partsFromObject(preview.object)
+      .map(({ usdPrimPath }) => usdPrimPath)
+      .sort(),
+    ['/Room/Chair', '/Room/SecondChair'],
+  );
+  const bounds = pieces.map((mesh) => new Box3().setFromObject(mesh));
+  const centers = bounds.map((box) => box.getCenter(new Vector3())).sort((a, b) => a.x - b.x);
+  assert.ok(centers[0].distanceTo(new Vector3(7, 3, -2)) < 1e-7);
+  assert.ok(centers[1].distanceTo(new Vector3(15, 3, -2)) < 1e-7);
+  for (const [i, box] of bounds.entries()) {
+    assert.ok(box.getSize(new Vector3()).distanceTo(new Vector3(4, 12, 8)) < 1e-7);
+    assert.equal((pieces[i].material as MeshPhysicalMaterial).color.getHexString(), '00ff00');
+  }
+  const second = await editUsdPrim(
+    copy.buffer,
+    'room.usdz',
+    {
+      kind: 'import_usd_asset',
+      source: { name: 'chair.usdz', bytes: source.buffer },
+      name: 'Spare',
+    },
+    missing,
+  );
+  const combined = await readUsdPackage(second.buffer);
+  assert.deepEqual(combined.get('__tesseract_imports/1/images/finish.png'), texture);
+  assert.deepEqual(combined.get('__tesseract_imports/2/images/finish.png'), texture);
+});
+
+test('USDZ import rejects out-of-tree bindings and imports a self-contained layer into a binary-root package', async () => {
+  const crate = Uint8Array.from(
+    await readFile(new URL('./fixtures/simulation/usd-crate.usdc', import.meta.url)),
+  ).buffer;
+  const destination = writeUsdPackage(new Map([['scene.usdc', crate]]));
+  const makeImport = (bytes: ArrayBuffer) => ({
+    kind: 'import_usd_asset' as const,
+    name: 'Chair',
+    parentPath: '/World',
+    source: { name: 'chair.usda', bytes },
+  });
+  const boundOutside = scene(`def Cube "Chair"
+{
+    rel material:binding = </Other>
+}
+def Material "Other"
+{
+}`);
+  await assert.rejects(
+    editUsdPrim(destination.buffer, 'room.usdz', makeImport(boundOutside), missing),
+    /outside its model tree/,
+  );
+  const model = scene(`def Cube "Seat"
+{
+    double size = 2
+}`);
+  const output = await editUsdPrim(destination.buffer, 'room.usdz', makeImport(model), missing);
+  const files = await readUsdPackage(output.buffer);
+  assert.deepEqual(files.get('scene.usdc'), crate);
+  assert.deepEqual(files.get('__tesseract_imports/1/chair.usda'), model);
+  const parsed = await parseUsd(output.buffer, missing, 'room.usdz');
+  assert.ok(
+    partsFromObject(parsed.object).some(({ usdPrimPath }) => usdPrimPath === '/World/Chair'),
+  );
 });
 
 test('USDA adds and resizes a primitive, then deactivates and restores a selected group', async () => {

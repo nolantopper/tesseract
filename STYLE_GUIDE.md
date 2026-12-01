@@ -6,7 +6,7 @@ Tesseract should feel at home in the Codex side panel. Give the artifact the mos
 
 - Use Codex’s native breadcrumbs for file identity. Omit an internal header, filename, format badge, and open-file button once a file is displayed. Keep the file picker in the empty state and allow drag and drop.
 - Share context through double-clicks. Keep fullscreen on the expand control and its keyboard shortcut. Float the save-copy icon over the preview only when edits can be exported. Omit model dimensions and the file-size footer.
-- Place the edit icon next to the selection it affects. Open controls on demand and give each save action an accessible label. Show a write error beside the controls so the draft stays available.
+- Start file edits from chat. Let users type directly in writable text previews. Autosave text after a short pause and other writable file edits once the edited preview loads. Use the shared autosave status and keep the preview the same size as the status changes. Show write errors near the preview.
 - Let 3D models fill the available panel. Use the host background directly and keep camera controls off the canvas.
 - Put the preview first. Place view selection above it, direct controls below it, and technical details farther down. Use spacing and subtle dividers to group related elements. Reserve raised surfaces for menus and floating controls.
 - Put the title first inside titled preview panes, using the same header for video, graphs, and messages. Use the browser’s native controls for audio and video. In MCAP, use the same preview height and playhead for video and graphs. Give multiple panes one playback control.

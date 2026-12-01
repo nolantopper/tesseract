@@ -2,9 +2,6 @@ import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 
 import type { ViewerProps } from '../../shared/types';
 import { Icon } from '../Icon';
 import Select from '../Select';
-import { canSaveHostFile, readBytes, saveHostFile } from '../backend';
-import { mapFileLimit, renameMapFeature } from './map-preview';
-import EditValue from './EditValue';
 import { useStructuredPreview } from './use-structured-preview';
 import type { MapFeature, MapPoint, MapPreview } from './structured';
 import './structured.css';
@@ -19,7 +16,6 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
   const drag = useRef<{ x: number; y: number; moved: boolean }>(undefined);
   const [view, setView] = useState(fitted);
   const [selected, setSelected] = useState('');
-  const [editing, setEditing] = useState('');
   const feature = data?.features.find(({ id }) => id === selected);
   const zoom = (factor: number) => {
     setView((prev) => ({ ...prev, scale: Math.min(50, Math.max(0.2, prev.scale * factor)) }));
@@ -254,33 +250,7 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
             </option>
           ))}
         </Select>
-        {feature?.canRename && canSaveHostFile(artifact) && editing !== feature.id && (
-          <button
-            type="button"
-            className="icon-button"
-            title="Rename feature"
-            aria-label="Rename feature"
-            onClick={() => setEditing(feature.id)}
-          >
-            <Icon name="edit" />
-          </button>
-        )}
       </div>
-      {feature && editing === feature.id && (
-        <EditValue
-          key={feature.id}
-          label="Feature name"
-          value={feature.label}
-          onClose={() => setEditing('')}
-          onSave={async (name) => {
-            const bytes = await readBytes(artifact, mapFileLimit);
-            await saveHostFile(
-              artifact,
-              renameMapFeature(bytes, artifact.format.id, feature.id, name),
-            );
-          }}
-        />
-      )}
       {data.note && <div className="preview-note">{data.note}</div>}
     </div>
   );

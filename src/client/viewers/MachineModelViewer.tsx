@@ -1,22 +1,19 @@
 import { useState } from 'react';
 import type { ViewerProps } from '../../shared/types';
-import { canSaveHostFile, saveHostFile } from '../backend';
 import { Icon } from '../Icon';
 import Select from '../Select';
-import EditValue from './EditValue';
 import { useStructuredPreview } from './use-structured-preview';
 import type { MachineModel, ModelItem } from './structured';
 import './structured.css';
 
 const pageSize = 100;
 export default function MachineModelViewer({ artifact, onShareItem, sharedItemId }: ViewerProps) {
-  const { data, error, edit } = useStructuredPreview<MachineModel>(artifact);
+  const { data, error } = useStructuredPreview<MachineModel>(artifact);
   const [graph, setGraph] = useState(0);
   const [section, setSection] = useState('');
   const [filter, setFilter] = useState('');
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState('');
-  const [editing, setEditing] = useState(false);
   if (!data)
     return (
       <div className="empty" role={error ? 'alert' : 'status'}>
@@ -38,13 +35,8 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
         !query || label.toLowerCase().includes(query) || type?.toLowerCase().includes(query),
     ) ?? [];
   const item = items.find(({ id }) => id === selected);
-  const canEdit = item?.canEdit && artifact.size <= 64 * 1024 * 1024 && canSaveHostFile(artifact);
-  const select = (id: string) => {
-    setSelected(id);
-    setEditing(false);
-  };
   const share = (row: ModelItem) => {
-    select(row.id);
+    setSelected(row.id);
     onShareItem?.({
       id: row.id,
       label: row.label || row.id,
@@ -69,7 +61,7 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
             onChange={(event) => {
               setGraph(Number(event.target.value));
               setOffset(0);
-              select('');
+              setSelected('');
             }}
           >
             {data.graphs.map(({ name }, index) => (
@@ -86,7 +78,7 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
             onChange={(event) => {
               setSection(event.target.value);
               setOffset(0);
-              select('');
+              setSelected('');
             }}
           >
             {groups.map(({ name, items }) => (
@@ -131,29 +123,7 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
             </button>
           </div>
         )}
-        {canEdit && !editing && (
-          <button
-            type="button"
-            className="icon-button"
-            title="Edit description"
-            aria-label="Edit description"
-            onClick={() => setEditing(true)}
-          >
-            <Icon name="edit" />
-          </button>
-        )}
       </div>
-      {editing && canEdit && item && (
-        <EditValue
-          label="Description"
-          value={item.details ?? ''}
-          onClose={() => setEditing(false)}
-          onSave={async (description) => {
-            const bytes = await edit({ description });
-            await saveHostFile(artifact, bytes);
-          }}
-        />
-      )}
       <div className="structured-scroll" tabIndex={0} aria-label="Model inspection">
         {items.length ? (
           <table className="structured-table">
@@ -171,7 +141,7 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
                   tabIndex={0}
                   data-selected={selected === row.id || undefined}
                   data-shared={sharedItemId === row.id || undefined}
-                  onClick={() => select(row.id)}
+                  onClick={() => setSelected(row.id)}
                   onDoubleClick={(event) => {
                     event.stopPropagation();
                     share(row);
@@ -179,12 +149,12 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
                   onKeyDown={(event) => {
                     if (event.key === ' ') {
                       event.preventDefault();
-                      select(row.id);
+                      setSelected(row.id);
                     }
                     if (event.key === 'Enter') {
                       event.preventDefault();
                       if (selected === row.id) share(row);
-                      else select(row.id);
+                      else setSelected(row.id);
                     }
                   }}
                 >
