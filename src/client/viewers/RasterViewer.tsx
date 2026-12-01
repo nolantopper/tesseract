@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { embeddedParserWorker, readAsset as readWorkspaceAsset, readBytes } from '../backend';
 import Select from '../Select';
+import { ImageViewControls, useImageView } from './ImageViewControls';
+import { usePreviewCommand } from './preview-command';
 import { orientImage } from './image-orientation';
 import {
   labelFor,
@@ -21,6 +23,9 @@ export default function RasterViewer({
   readAsset,
   onShareItem,
   sharedItemId,
+  onContext,
+  command,
+  onCommandResult,
 }: ViewerProps) {
   const [groups, setGroups] = useState<RasterGroup[]>([]);
   const [choice, setChoice] = useState<RasterChoice>({ group: 0, index: 0 });
@@ -28,7 +33,10 @@ export default function RasterViewer({
   const [error, setError] = useState('');
   const [failed, setFailed] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const renderFrame = useRef<((choice: RasterChoice) => void) | null>(null);
+  const pendingFrame = useRef<{ resolve: () => void; reject: (error: Error) => void }>(undefined);
+  const renderFrame = useRef<
+    ((choice: RasterChoice, pending?: typeof pendingFrame.current) => void) | null
+  >(null);
   const group = groups[choice.group];
   const frame =
     rendered?.choice.group === choice.group && rendered.choice.index === choice.index
@@ -38,6 +46,18 @@ export default function RasterViewer({
   const id = `${artifact.format.id}:${choice.group}:${choice.index}`;
   const isVolume = artifact.format.id === 'nrrd' || artifact.format.id === 'nifti';
   const isMedical = artifact.format.id === 'dicom';
+  const lastFrame = rendered?.frame;
+  const frameWidth =
+    lastFrame?.aspect && Number.isFinite(lastFrame.aspect)
+      ? Math.min(8192, Math.max(1, Math.round(lastFrame.height * lastFrame.aspect)))
+      : (lastFrame?.width ?? 0);
+  const frameHeight = lastFrame?.height ?? 0;
+  const swapped = (lastFrame?.orientation ?? 1) >= 5;
+  const imageView = useImageView(
+    swapped ? frameHeight : frameWidth,
+    swapped ? frameWidth : frameHeight,
+    true,
+  );
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -49,6 +69,8 @@ export default function RasterViewer({
       clearTimeout(timer);
       worker?.terminate();
       renderFrame.current = null;
+      pendingFrame.current?.reject(new Error('Image preview stopped.'));
+      pendingFrame.current = undefined;
     };
     const fail = (message: string) => {
       stop();
@@ -81,7 +103,9 @@ export default function RasterViewer({
       worker = parser;
       const post = (message: RasterRequest, buffers?: ArrayBuffer[]) =>
         parser.postMessage(message, buffers ?? []);
-      const request = (next: RasterChoice) => {
+      const request = (next: RasterChoice, pending?: typeof pendingFrame.current) => {
+        pendingFrame.current?.reject(new Error('Another image frame was selected.'));
+        pendingFrame.current = pending;
         setChoice(next);
         setError('');
         waitForFrame();
@@ -96,7 +120,11 @@ export default function RasterViewer({
           request({ group: 0, index: data.groups[0]?.defaultIndex ?? 0 });
         } else if ('frame' in data) setRendered(data);
         else if (data.sequence === undefined) fail(data.error);
-        else setError(data.error);
+        else {
+          setError(data.error);
+          pendingFrame.current?.reject(new Error(data.error));
+          pendingFrame.current = undefined;
+        }
       };
       parser.onerror = () => fail('Image decoder unavailable.');
       post(
@@ -109,7 +137,7 @@ export default function RasterViewer({
     return stop;
   }, [artifact, readAsset]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = canvas.current;
     if (!node || !frame) return;
     const { width, height, aspect } = frame;
@@ -138,7 +166,40 @@ export default function RasterViewer({
       orientImage(context, width, height, orientation);
       context.drawImage(source, 0, 0);
     }
+    pendingFrame.current?.resolve();
+    pendingFrame.current = undefined;
   }, [frame]);
+
+  useLayoutEffect(() => {
+    if (frame && group)
+      onContext?.({
+        kind: 'image',
+        zoom: imageView.zoom,
+        sizing: imageView.sizing,
+        page: choice.group,
+        pageCount: groups.length,
+        frame: choice.index,
+        frameCount: group.count,
+      });
+  }, [choice, frame, group, groups.length, imageView.zoom, imageView.sizing, onContext]);
+  usePreviewCommand(command, onCommandResult, 'image_view', async (action, signal) => {
+    const page = action.page ?? choice.group;
+    const nextGroup = groups[page];
+    if (!nextGroup) throw new Error('That image page is unavailable.');
+    const index =
+      action.frame ?? (page === choice.group ? choice.index : (nextGroup.defaultIndex ?? 0));
+    if (index >= nextGroup.count) throw new Error('That image frame is unavailable.');
+    if (page !== choice.group || index !== choice.index || !frame) {
+      const request = renderFrame.current;
+      if (!request) throw new Error('Wait for the image to load.');
+      await new Promise<void>((resolve, reject) =>
+        request({ group: page, index }, { resolve, reject }),
+      );
+    }
+    signal?.throwIfAborted();
+    imageView.change(action);
+    return 'Updated image view.';
+  });
 
   const share = () => {
     if (!frame || !onShareItem) return;
@@ -204,24 +265,28 @@ export default function RasterViewer({
         </div>
       )}
       <div
-        className="preview-stage media-stage raster-stage"
+        className="preview-stage media-stage raster-stage image-scroll"
+        ref={imageView.stage}
         data-shared={frame && sharedItemId === id ? 'true' : undefined}
       >
         {frame ? (
-          <canvas
-            ref={canvas}
-            aria-label={`${label} preview`}
-            aria-pressed={sharedItemId === id}
-            role="button"
-            tabIndex={0}
-            title="Share with chat"
-            onDoubleClick={share}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter' && event.key !== ' ') return;
-              event.preventDefault();
-              if (!event.repeat) share();
-            }}
-          />
+          <div className="image-content">
+            <canvas
+              ref={canvas}
+              style={imageView.style}
+              aria-label={`${label} preview`}
+              aria-pressed={sharedItemId === id}
+              role="button"
+              tabIndex={0}
+              title="Share with chat"
+              onDoubleClick={share}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                if (!event.repeat) share();
+              }}
+            />
+          </div>
         ) : (
           <div className="empty" role={error ? 'alert' : 'status'}>
             {error || 'Loading image…'}
@@ -245,6 +310,7 @@ export default function RasterViewer({
           </span>
         </div>
       )}
+      {!failed && <ImageViewControls {...imageView} />}
     </div>
   );
 }

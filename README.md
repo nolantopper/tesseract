@@ -46,9 +46,15 @@ Double-click a part, row, map feature, or supported preview to share it with Cod
 
 Open the file in a writable Tesseract tab in Codex. Type directly in a text preview, or select the item you want to change and describe the edit in chat. Text saves after a short pause. Most chat edits save once the updated preview loads.
 
+For common edits, Codex uses shared fast commands. Ask it to **transform** a model, **rename** a part, feature, topic, or entry, **set a value** in a table or array, **trim** media or a recording, or **replace an entry** in an archive. The open file determines which fast edits are available. Format-specific actions cover additional edits listed below.
+
+When no built-in edit fits, Codex can use a script, library, or editor to create a working copy in the same format. Tesseract previews the replacement in the open tab and saves it over the original when the tab is writable. During model edits, the previous scene stays visible while the new one loads. Tesseract keeps the camera and restores the selection when it can match the edited part or face. Replacement drafts for archive entries resolve companion files inside the original archive.
+
+Ask Codex to edit a URDF or MuJoCo model in Tesseract. To type the changes yourself, ask Codex to open the file as XML in Tesseract. Well-formed XML autosaves to the original file. Source editing supports UTF-8 files up to 256 KiB with consistent line endings. Use **Preview model** to see the updated scene.
+
 Say “show me a draft before saving” to review the edit. Use **Save**, **Save copy**, or **Discard** where available. If the file changes on disk during an edit, Tesseract keeps your draft so you can save a copy.
 
-Saving to the original requires a writable Codex file resource and supports up to 64 MiB. Some edits have smaller limits or require a specific file layout. Files opened in the picker are preview sessions. Codex may open some image and media files in its built-in viewer.
+Saving to the original requires a writable Codex file resource and supports up to 64 MiB. Some edits have smaller limits or require a specific file layout. In a read-only preview, use **Save copy** when the host supports downloads. Codex may open some image and media files in its built-in viewer.
 
 | File type                                           | What you can edit in place                                                                                                                                                                                                                                                                                                                                                                                                   |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -109,9 +115,24 @@ Saving to the original requires a writable Codex file resource and supports up t
 
 Media trims preserve the encoded tracks. Available cut points depend on the tracks. For a supported mesh cut, select a face with **Option-click** (**Alt-click** on Windows or Linux) to use it as a reference.
 
-Codex can also save a same-format replacement created by another tool or apply checked byte edits. Use export to save STEP geometry as STL or to save both halves of an STL or OBJ split as a ZIP.
+Codex can also apply checked byte edits. Use export to save STEP geometry as STL or to save both halves of an STL or OBJ split as a ZIP.
 
 ## Preview limits and controls
+
+Use these controls in the preview or ask Codex to change the view. Preview actions leave the file on disk untouched.
+
+| Preview                      | Controls                                                                                                                                                   |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 3D and CAD                   | Orbit, pan, zoom, fit, switch camera angles, and focus on or isolate a part.                                                                               |
+| Images                       | Zoom, pan, fit, show actual size, and select pages, layers, frames, or slices where available.                                                             |
+| Audio, video, and recordings | Play, pause, seek, loop, and set a playback range. Adjust media volume, step supported video or decoded ROS1 messages, and arrange MCAP topics or cameras. |
+| Text and E57 metadata        | Find text, go to a line, and wrap long lines.                                                                                                              |
+| SQLite and Parquet           | Sort or filter the visible page, jump to a row, select a cell, and choose visible columns.                                                                 |
+| NumPy, NetCDF, and HDF5      | Choose a dataset and inspect a flat index range. Open a NumPy archive entry to inspect its array.                                                          |
+| Maps                         | Pan, zoom, fit, and focus on a feature to inspect its attributes.                                                                                          |
+| ML models                    | Choose a graph or section, filter operators, tensors, or metadata, and follow available tensor connections.                                                |
+| Archives and folders         | Filter entries, open files and nested archives in the live tab, and navigate with breadcrumbs.                                                             |
+| Unknown binaries             | Inspect up to 512 bytes at a decimal or hex offset and copy the displayed bytes as hex.                                                                    |
 
 Most decoded previews cap input at 64 MiB. ZIPs and NPZs list up to 2,000 entries by reading the index, then load up to 64 MiB for the selected entry. Other archives cap the full expanded preview and omit links and special files. Model dependencies are limited to 64 files and 64 MiB total, read only from configured workspace roots or the opened archive. Standalone picker files need embedded assets. Large indexed MCAPs read a bounded camera window. Use **Open file** or drag and drop for a large file outside the configured workspace roots if the Codex file handoff reaches its size limit. E57 shows metadata, and the VTK viewer supports legacy POLYDATA and a subset of ASCII XML meshes.
 
@@ -119,13 +140,13 @@ For codecs the host cannot play, a local FFmpeg installation can convert the fir
 
 The CAD importers show static geometry with supported materials. Rhino surfaces need stored render meshes. DXF previews cover common ASCII drawing entities grouped by layer. 3MF supports single-model packages. The Photoshop viewer displays stored composites and layer bitmaps. DICOM previews uncompressed frames and shares frame descriptions with chat. ONNX and TFLite expose operator connections in the inspection table, and Safetensors and GGUF expose metadata without loading tensor weights. Shapefile companions and detached NRRD data resolve within the containing folder or archive.
 
-In a focused 3D preview, press **0** for perspective, **1** for front, **2** for right, **3** for back, **4** for left, **5** for top, or **6** for bottom. **Home** fits the model. Axes start hidden in every 3D preview, including STEP/STP, GLB, glTF, OBJ, and STL. Ask Codex to show the X, Y, and Z axes in the top-right corner or at the model origin, or to hide them again.
+Use **View**, **Zoom in**, **Zoom out**, and **Fit model** above the 3D preview. In a focused preview, press **0** for perspective, **1** for front, **2** for right, **3** for back, **4** for left, **5** for top, or **6** for bottom. **Home** fits the model. Ask Codex to orbit, pan, focus on a part, or isolate it and then show all visible parts again. These controls change the preview. Ask Codex to show the X, Y, and Z axes in the top-right corner or at the model origin, or to hide them again.
 
 Option-click (Alt-click on Windows or Linux) selects a face in a mesh. Shift-Option-click (Shift-Alt-click) a second face and ask Codex for the shortest distance between them. Codex reports the measurement in chat using the current pose and displayed mesh. Option-double-click adds or removes a face from chat. Shared context includes the parent part, face index, hit coordinates, and surface normal.
 
 Drag a movable link to pose hinge and slide joints in URDF, SDF link trees, and MuJoCo models. Drag the background to orbit. On the focused viewport, press Page Up or Page Down to choose a joint, use the arrow keys to move it, and press R to reset the pose. Chat can read the pose and move a joint with `set_joint`, in radians or meters, while the model is shared. Limits come from the file. Unbounded joints have a finite preview range. Simulation previews are kinematic, without physics, controllers, or plugins.
 
-USD image textures use material colors and animations use their initial pose. Robot mesh imports preserve geometry and colors. Linked mesh image textures are omitted. Xacro and procedural MuJoCo models require preprocessing. Unsupported SDF placement frames, merged includes, scoped frames, and heightmaps report a specific error. MuJoCo `.xml` content is recognized through **Open file** or a folder preview. Ordinary XML keeps its Codex editor.
+USD image textures use material colors and animations use their initial pose. Robot mesh imports preserve geometry and colors. Linked mesh image textures are omitted. Xacro and procedural MuJoCo models require preprocessing. Unsupported SDF placement frames, merged includes, scoped frames, and heightmaps report a specific error. Tesseract recognizes MuJoCo `.xml` scenes by the `<mujoco>` root. Ordinary XML keeps its Codex editor.
 
 ## Workspace access
 

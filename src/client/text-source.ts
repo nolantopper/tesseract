@@ -1,5 +1,10 @@
 export const textLimit = 256 * 1024;
 
+export function modelSourceRoot(format: string) {
+  if (format === 'urdf') return 'robot';
+  if (format === 'mjcf') return 'mujoco';
+}
+
 const invalidText = 'Text edits require UTF-8 with consistent LF or CRLF line endings.';
 
 export function decodeTextSource(bytes: ArrayBuffer) {

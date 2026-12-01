@@ -1,19 +1,137 @@
-import { useState } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ViewerProps } from '../../shared/types';
+import type { ViewAction } from '../../shared/view';
 import { Icon } from '../Icon';
 import Select from '../Select';
 import { useStructuredPreview } from './use-structured-preview';
+import { usePreviewCommand } from './preview-command';
+import { revealTableSelection } from './reveal-table-selection';
 import type { MachineModel, ModelItem } from './structured';
 import './structured.css';
 
 const pageSize = 100;
-export default function MachineModelViewer({ artifact, onShareItem, sharedItemId }: ViewerProps) {
+type ModelView = Omit<Extract<ViewAction, { kind: 'ml_view' }>, 'kind'>;
+
+function modelSections(data: MachineModel, graph: number) {
+  const current = data.graphs[graph];
+  const sections: {
+    id: NonNullable<ModelView['section']>;
+    name: string;
+    items: ModelItem[];
+  }[] = [
+    { id: 'operators', name: 'Operators', items: current?.operators ?? [] },
+    { id: 'tensors', name: 'Tensors', items: current?.tensors ?? [] },
+    { id: 'metadata', name: 'Metadata', items: data.metadata },
+  ];
+  return sections.filter(({ items }) => items.length > 0);
+}
+
+function filterItems(items: ModelItem[], filter: string) {
+  const query = filter.toLowerCase().trim();
+  return query
+    ? items.filter(({ label, type, shape }) =>
+        [label, type, shape].some((value) => value?.toLowerCase().includes(query)),
+      )
+    : items;
+}
+
+export default function MachineModelViewer({
+  artifact,
+  onShareItem,
+  sharedItemId,
+  onContext,
+  command,
+  onCommandResult,
+}: ViewerProps) {
   const { data, error } = useStructuredPreview<MachineModel>(artifact);
   const [graph, setGraph] = useState(0);
-  const [section, setSection] = useState('');
+  const [section, setSection] = useState<ModelView['section']>();
   const [filter, setFilter] = useState('');
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState('');
+  const scroll = useRef<HTMLDivElement>(null);
+  const current = data?.graphs[graph];
+  const groups = useMemo(() => (data ? modelSections(data, graph) : []), [data, graph]);
+  const group = groups.find(({ id }) => id === section) ?? groups[0];
+  const items = useMemo(() => filterItems(group?.items ?? [], filter), [group, filter]);
+  const item = items.find(({ id }) => id === selected);
+  useLayoutEffect(() => revealTableSelection(scroll.current), [item, offset]);
+  const previewItem = (item: ModelItem) => ({
+    id: item.id,
+    name: (item.label || item.id).slice(0, 300),
+  });
+  useLayoutEffect(() => {
+    if (!data) return;
+    const connections = (values?: string[]) =>
+      values?.slice(0, 48).map((name) => name.slice(0, 300));
+    onContext?.({
+      kind: 'ml',
+      hasDescriptionField: data.metadata.some(({ id }) => id === 'model-description'),
+      graph: current ? graph : undefined,
+      graphs: data.graphs.slice(0, 256).map(({ name }) => name.slice(0, 300)),
+      section: group?.id,
+      sections: groups.map(({ id }) => id),
+      filter,
+      offset,
+      itemCount: items.length,
+      items: items
+        .slice(offset, offset + pageSize)
+        .filter(({ id }) => id.length <= 1024)
+        .map(previewItem),
+      item:
+        item && item.id.length <= 1024
+          ? {
+              ...previewItem(item),
+              type: item.type?.slice(0, 300),
+              shape: item.shape?.slice(0, 600),
+              inputs: connections(item.inputs),
+              outputs: connections(item.outputs),
+              details: item.details?.slice(0, 4000),
+            }
+          : undefined,
+    });
+  }, [data, current, graph, group, groups, filter, offset, items, item, onContext]);
+
+  function changeView(action: ModelView) {
+    if (!data) throw new Error('Wait for the model to load.');
+    if (
+      action.graph === undefined &&
+      !action.section &&
+      action.filter === undefined &&
+      action.offset === undefined &&
+      !action.itemId
+    )
+      throw new Error('Choose a graph, section, filter, page, or item.');
+    const nextGraph = action.graph ?? graph;
+    if (action.graph !== undefined && !data.graphs[nextGraph])
+      throw new Error('That graph is unavailable.');
+    const available = modelSections(data, nextGraph);
+    const requested = action.section && available.find(({ id }) => id === action.section);
+    if (action.section && !requested) throw new Error('That model section is unavailable.');
+    const byId =
+      action.itemId && available.find(({ items }) => items.some(({ id }) => id === action.itemId));
+    const nextGroup =
+      requested || byId || available.find(({ id }) => id === group?.id) || available[0];
+    const nextFilter = action.filter ?? filter;
+    const nextItems = filterItems(nextGroup?.items ?? [], nextFilter);
+    const nextItem = action.itemId ? nextItems.findIndex(({ id }) => id === action.itemId) : -1;
+    if (action.itemId && nextItem === -1)
+      throw new Error('That item is unavailable in this model view.');
+    const resetsPage = nextGraph !== graph || nextGroup?.id !== group?.id || nextFilter !== filter;
+    const nextOffset =
+      nextItem !== -1
+        ? Math.floor(nextItem / pageSize) * pageSize
+        : (action.offset ?? (resetsPage ? 0 : offset));
+    if (nextOffset >= Math.max(1, nextItems.length))
+      throw new Error('That page is outside this model section.');
+    setGraph(nextGraph);
+    setSection(nextGroup?.id);
+    setFilter(nextFilter);
+    setOffset(nextOffset);
+    setSelected(action.itemId ?? (resetsPage || nextOffset !== offset ? '' : selected));
+    return 'Updated model inspection.';
+  }
+  usePreviewCommand(command, onCommandResult, 'ml_view', changeView);
   if (!data)
     return (
       <div className="empty" role={error ? 'alert' : 'status'}>
@@ -21,20 +139,26 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
       </div>
     );
 
-  const current = data.graphs[graph];
-  const groups = [
-    { name: 'Operators', items: current?.operators ?? [] },
-    { name: 'Tensors', items: current?.tensors ?? [] },
-    { name: 'Metadata', items: data.metadata },
-  ].filter(({ items }) => items.length > 0);
-  const group = groups.find(({ name }) => name === section) ?? groups[0];
-  const query = filter.toLowerCase().trim();
-  const items =
-    group?.items.filter(
-      ({ label, type }) =>
-        !query || label.toLowerCase().includes(query) || type?.toLowerCase().includes(query),
-    ) ?? [];
-  const item = items.find(({ id }) => id === selected);
+  const describeConnections = (connections: string[]) =>
+    connections.map((name, index) => {
+      const tensor = current?.tensors.find(({ label }) => label === name);
+      return (
+        <Fragment key={index}>
+          {index > 0 && ', '}
+          {tensor ? (
+            <button
+              type="button"
+              className="model-connection"
+              onClick={() => changeView({ itemId: tensor.id, filter: '' })}
+            >
+              {name}
+            </button>
+          ) : (
+            name
+          )}
+        </Fragment>
+      );
+    });
   const share = (row: ModelItem) => {
     setSelected(row.id);
     onShareItem?.({
@@ -58,11 +182,7 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
           <Select
             aria-label="Graph"
             value={graph}
-            onChange={(event) => {
-              setGraph(Number(event.target.value));
-              setOffset(0);
-              setSelected('');
-            }}
+            onChange={(event) => changeView({ graph: Number(event.target.value) })}
           >
             {data.graphs.map(({ name }, index) => (
               <option value={index} key={index}>
@@ -74,15 +194,13 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
         {groups.length > 1 && (
           <Select
             aria-label="Model section"
-            value={group?.name}
-            onChange={(event) => {
-              setSection(event.target.value);
-              setOffset(0);
-              setSelected('');
-            }}
+            value={group?.id}
+            onChange={(event) =>
+              changeView({ section: event.target.value as ModelView['section'] })
+            }
           >
-            {groups.map(({ name, items }) => (
-              <option key={name} value={name}>
+            {groups.map(({ id, name, items }) => (
+              <option key={id} value={id}>
                 {name} · {items.length}
               </option>
             ))}
@@ -93,10 +211,8 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
           aria-label="Filter model items"
           placeholder="Filter"
           value={filter}
-          onChange={(event) => {
-            setFilter(event.target.value);
-            setOffset(0);
-          }}
+          maxLength={256}
+          onChange={(event) => changeView({ filter: event.target.value })}
         />
         {items.length > pageSize && (
           <div className="structured-pagination" role="group" aria-label="Pages">
@@ -105,7 +221,7 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
               title="Previous page"
               aria-label="Previous page"
               disabled={!offset}
-              onClick={() => setOffset(Math.max(0, offset - pageSize))}
+              onClick={() => changeView({ offset: Math.max(0, offset - pageSize) })}
             >
               <Icon name="chevron" />
             </button>
@@ -117,14 +233,14 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
               title="Next page"
               aria-label="Next page"
               disabled={offset + pageSize >= items.length}
-              onClick={() => setOffset(offset + pageSize)}
+              onClick={() => changeView({ offset: offset + pageSize })}
             >
               <Icon name="chevron" />
             </button>
           </div>
         )}
       </div>
-      <div className="structured-scroll" tabIndex={0} aria-label="Model inspection">
+      <div className="structured-scroll" tabIndex={0} aria-label="Model inspection" ref={scroll}>
         {items.length ? (
           <table className="structured-table">
             <thead>
@@ -169,21 +285,34 @@ export default function MachineModelViewer({ artifact, onShareItem, sharedItemId
             </tbody>
           </table>
         ) : (
-          <div className="empty">{query ? 'No matching items' : 'No model items'}</div>
+          <div className="empty">{filter.trim() ? 'No matching items' : 'No model items'}</div>
         )}
       </div>
-      {item && (item.inputs?.length || item.outputs?.length || item.details) ? (
-        <dl className="structured-detail">
+      {item &&
+      (item.type || item.shape || item.inputs?.length || item.outputs?.length || item.details) ? (
+        <dl className="structured-detail" aria-label="Model item details">
+          {item.type && (
+            <>
+              <dt>Type</dt>
+              <dd>{item.type}</dd>
+            </>
+          )}
+          {item.shape && (
+            <>
+              <dt>Shape</dt>
+              <dd>{item.shape}</dd>
+            </>
+          )}
           {item.inputs?.length ? (
             <>
               <dt>Inputs</dt>
-              <dd>{item.inputs.join(', ')}</dd>
+              <dd>{describeConnections(item.inputs)}</dd>
             </>
           ) : null}
           {item.outputs?.length ? (
             <>
               <dt>Outputs</dt>
-              <dd>{item.outputs.join(', ')}</dd>
+              <dd>{describeConnections(item.outputs)}</dd>
             </>
           ) : null}
           {item.details && (

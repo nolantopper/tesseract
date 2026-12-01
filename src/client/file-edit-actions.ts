@@ -19,6 +19,7 @@ import {
 } from './data-format-actions';
 import { z } from 'zod';
 import type { Artifact } from '../shared/types';
+import type { ViewerContext } from '../shared/view';
 import type { StructuredEdit, WorkerInput, WorkerOutput } from './viewers/structured';
 import { decodeTextSource, encodeTextSource, textLimit } from './text-source';
 
@@ -342,13 +343,17 @@ function inputLimit(kind: EditKind) {
   return maxBytes;
 }
 
-export function fileEditActions(artifact: Artifact): EditKind[] {
+export function fileEditActions(artifact: Artifact, context?: ViewerContext | null): EditKind[] {
   const actions: EditKind[] = (Object.keys(formats) as (keyof typeof formats)[]).filter(
     (kind) =>
       artifact.size <= inputLimit(kind) &&
       formats[kind].includes(artifact.format.id) &&
       (kind !== 'edit_zip_member' || /\.(zip|cbz)$/i.test(artifact.name)) &&
-      (kind !== 'rename_archive_entry' || /\.(zip|npz|tar|gz|gzip|tgz)$/i.test(artifact.name)),
+      (kind !== 'rename_archive_entry' || /\.(zip|npz|tar|gz|gzip|tgz)$/i.test(artifact.name)) &&
+      (kind !== 'set_model_description' ||
+        artifact.format.id !== 'tflite' ||
+        context?.kind !== 'ml' ||
+        context.hasDescriptionField !== false),
   );
   if (
     artifact.size <= textLimit &&

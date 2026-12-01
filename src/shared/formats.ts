@@ -263,6 +263,11 @@ function isPlainText(bytes: Uint8Array): boolean {
   }
 }
 
+export function formatProbeSize(name: string) {
+  // An XML declaration or leading comment can put the model root beyond the usual header.
+  return /\.xml$/i.test(name) ? 256 * 1024 : 512;
+}
+
 export function detectFormat(name: string, bytes: Uint8Array, mime?: string): Format {
   const has = (...signature: number[]) => signature.every((v, i) => bytes[i] === v);
   const byId = (id: string) => formats.find((f) => f.id === id)!;
@@ -292,8 +297,8 @@ export function detectFormat(name: string, bytes: Uint8Array, mime?: string): Fo
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<\?[\s\S]*?\?>/g, '')
     .trimStart();
-  if (/^<mujoco(?:\s|>)/i.test(xmlPrefix)) return byId('mjcf');
-  if (/^<robot(?:\s|>)/i.test(xmlPrefix)) return byId('urdf');
+  if (/^<mujoco(?:\s|\/?>)/i.test(xmlPrefix)) return byId('mjcf');
+  if (/^<robot(?:\s|\/?>)/i.test(xmlPrefix)) return byId('urdf');
   if (/^<sdf(?:\s|>)/i.test(xmlPrefix)) return byId('sdf');
   if (/^<COLLADA(?:\s|>)/i.test(xmlPrefix)) return byId('dae');
   const filename = name.split(/[\\/]/).at(-1) ?? '';

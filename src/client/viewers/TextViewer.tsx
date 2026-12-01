@@ -7,7 +7,9 @@ import {
   readBytes,
 } from '../backend';
 import { SaveStatus } from '../SaveStatus';
-import { decodeTextSource, encodeTextSource, textLimit } from '../text-source';
+import { decodeTextSource, encodeTextSource, modelSourceRoot, textLimit } from '../text-source';
+import { editableModelXml } from './model-xml-edits';
+import { ReadonlyTextPreview, TextViewControls, useTextView } from './TextViewControls';
 
 const autosaveDelay = 700;
 
@@ -15,14 +17,18 @@ function TextEditor({
   source,
   editor,
   artifact,
+  autoFocus,
+  viewProps,
 }: {
   source: ReturnType<typeof decodeTextSource>;
   editor: NonNullable<ViewerProps['textEditor']>;
   artifact: Artifact;
+  autoFocus?: boolean;
+  viewProps: Pick<ViewerProps, 'onContext' | 'onCommandResult' | 'command'>;
 }) {
   const [typed, setTyped] = useState(source.text);
   const [saved, setSaved] = useState(source.text);
-  const [error, setError] = useState<{ message: string; conflict?: boolean }>();
+  const [error, setError] = useState<{ message: string; conflict?: boolean; invalid?: boolean }>();
   const [saving, setSaving] = useState(false);
   const [composing, setComposing] = useState(false);
   const [hasSaved, setHasSaved] = useState(false);
@@ -31,6 +37,7 @@ function TextEditor({
   const operation = useRef<{ controller: AbortController; result: Promise<boolean> }>(undefined);
   const { setDirty, registerFlush } = editor;
   const dirty = typed !== saved;
+  const textView = useTextView<HTMLTextAreaElement>(typed, viewProps, true);
 
   useEffect(
     () => () => {
@@ -50,8 +57,16 @@ function TextEditor({
     setSaving(true);
     setError(undefined);
     const result = Promise.resolve().then(async () => {
+      let writing = false;
       try {
-        await editor.save(encodeTextSource(snapshot, source), signal);
+        const bytes = encodeTextSource(snapshot, source);
+        const rootName = modelSourceRoot(artifact.format.id);
+        if (rootName) {
+          const { root } = editableModelXml(bytes.buffer, rootName);
+          if (root.tagName !== rootName) throw new Error(`Expected a <${rootName}> root.`);
+        }
+        writing = true;
+        await editor.save(bytes, signal);
         if (signal.aborted) return false;
         written.current = snapshot;
         setSaved(snapshot);
@@ -68,6 +83,7 @@ function TextEditor({
                 ? error.message
                 : 'Couldn’t save text.',
             conflict,
+            invalid: !writing,
           });
           setDirty(latest.current !== written.current);
         }
@@ -110,11 +126,16 @@ function TextEditor({
 
   return (
     <div className="text-view text-view-editable">
+      <TextViewControls {...textView} />
       <textarea
+        ref={textView.preview}
         className="raw-preview text-editor"
+        data-wrap={textView.wrap || undefined}
+        wrap={textView.wrap ? 'soft' : 'off'}
         aria-label="File text"
         autoCapitalize="off"
         autoComplete="off"
+        autoFocus={autoFocus}
         spellCheck={false}
         readOnly={editor.busy}
         rows={1}
@@ -123,6 +144,7 @@ function TextEditor({
           const next = event.target.value;
           latest.current = next;
           setTyped(next);
+          setError((current) => (current?.invalid ? undefined : current));
           setDirty(next !== saved || Boolean(operation.current));
         }}
         onCompositionStart={() => setComposing(true)}
@@ -140,7 +162,7 @@ function TextEditor({
       {error ? (
         <div className="draft-controls">
           <span role="alert">{error.message}</span>
-          {dirty && !error.conflict && (
+          {dirty && !error.conflict && !error.invalid && (
             <button type="button" disabled={editor.busy} onClick={() => void save()}>
               Retry
             </button>
@@ -171,58 +193,56 @@ function TextEditor({
   );
 }
 
-export default function TextViewer({ artifact: current, textEditor }: ViewerProps) {
+export default function TextViewer({
+  artifact: current,
+  textEditor,
+  autoFocus,
+  onContext,
+  onCommandResult,
+  command,
+}: ViewerProps & { autoFocus?: boolean }) {
   // The preview key changes on external revisions, but stays stable for its own writes.
   const artifact = useRef(current).current;
-  const binary = artifact.format.kind === 'unknown';
-  const limit = binary ? 512 : textLimit;
-  const canType = Boolean(textEditor) && artifact.format.id === 'text' && artifact.size <= limit;
+  const canType =
+    Boolean(textEditor) &&
+    (artifact.format.id === 'text' || Boolean(modelSourceRoot(artifact.format.id))) &&
+    artifact.size <= textLimit;
   const [text, setText] = useState<string>();
   const [source, setSource] = useState<ReturnType<typeof decodeTextSource>>();
   const [error, setError] = useState('');
+  const viewProps = { onContext, onCommandResult, command };
   useEffect(() => {
     const controller = new AbortController();
     setText(undefined);
     setSource(undefined);
     setError('');
-    readBytes(artifact, limit, true, controller.signal)
+    readBytes(artifact, textLimit, true, controller.signal)
       .then((bytes) => {
         if (controller.signal.aborted) return;
-        if (binary) {
-          const head = new Uint8Array(bytes);
-          setText(
-            Array.from(
-              { length: Math.ceil(head.length / 16) },
-              (_, i) =>
-                `${(i * 16).toString(16).padStart(8, '0')}  ${[...head.slice(i * 16, i * 16 + 16)].map((x) => x.toString(16).padStart(2, '0')).join(' ')}`,
-            ).join('\n'),
-          );
-        } else {
-          const decoded = new TextDecoder().decode(bytes);
-          if (canType) {
-            try {
-              const source = decodeTextSource(bytes);
-              setSource(source);
-              setText(source.text);
-              return;
-            } catch {
-              // Keep the preview available for legacy encodings or mixed line endings.
-            }
+        const decoded = new TextDecoder().decode(bytes);
+        if (canType) {
+          try {
+            const source = decodeTextSource(bytes);
+            setSource(source);
+            setText(source.text);
+            return;
+          } catch {
+            // Keep the preview available for legacy encodings or mixed line endings.
           }
-          if (artifact.name.endsWith('.json') && artifact.size <= limit) {
-            try {
-              setText(JSON.stringify(JSON.parse(decoded), null, 2));
-            } catch {
-              setText(decoded);
-            }
-          } else setText(decoded);
         }
+        if (artifact.name.endsWith('.json') && artifact.size <= textLimit) {
+          try {
+            setText(JSON.stringify(JSON.parse(decoded), null, 2));
+          } catch {
+            setText(decoded);
+          }
+        } else setText(decoded);
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
       });
     return () => controller.abort();
-  }, [artifact, binary, canType, limit]);
+  }, [artifact, canType]);
   if (error)
     return (
       <div className="empty" role="alert">
@@ -236,26 +256,21 @@ export default function TextViewer({ artifact: current, textEditor }: ViewerProp
       </div>
     );
   if (source && textEditor)
-    return <TextEditor source={source} editor={textEditor} artifact={artifact} />;
+    return (
+      <TextEditor
+        source={source}
+        editor={textEditor}
+        artifact={artifact}
+        autoFocus={autoFocus}
+        viewProps={viewProps}
+      />
+    );
   if (!artifact.size) return <div className="empty">Empty file</div>;
   return (
-    <div className="text-view">
-      {(binary || artifact.size > limit) && (
-        <div className="preview-note">
-          {binary
-            ? artifact.size > limit
-              ? 'Binary preview · First 512 bytes'
-              : 'Binary preview'
-            : 'First 256 KiB'}
-        </div>
-      )}
-      <pre
-        className="raw-preview"
-        tabIndex={0}
-        aria-label={binary ? 'Binary preview' : 'Text preview'}
-      >
-        {text}
-      </pre>
-    </div>
+    <ReadonlyTextPreview
+      {...viewProps}
+      text={text}
+      note={artifact.size > textLimit ? 'First 256 KiB' : undefined}
+    />
   );
 }

@@ -337,11 +337,21 @@ footer {
   width: min(440px, 100%);
 }
 .image-scroll {
+  display: block;
   overflow: auto;
 }
-.image-scroll img {
-  transition: transform 0.16s ease-out;
-  transform-origin: center;
+.image-content {
+  display: grid;
+  place-items: center;
+  width: max-content;
+  height: max-content;
+  min-width: 100%;
+  min-height: 100%;
+}
+.image-scroll .image-content :is(img, canvas) {
+  display: block;
+  max-width: none;
+  max-height: none;
 }
 .image-controls {
   display: flex;
@@ -350,14 +360,58 @@ footer {
   justify-content: center;
   gap: 2px;
 }
+.model-preview,
 .model-view {
   position: relative;
   height: 100%;
   overflow: hidden;
 }
-.model-canvas {
-  width: 100%;
+.model-preview-layer {
+  position: absolute;
+  inset: 0;
+}
+.model-view {
+  display: flex;
+  flex-direction: column;
+}
+.model-preview-layer[data-preparing] .model-view-controls,
+.model-preview-layer[data-preparing] .model-canvas,
+.model-preview-layer[data-preparing] .overlay[role='status'] {
+  visibility: hidden;
+}
+.model-view-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.model-view-controls .select-control {
+  flex: 0 1 116px;
+  margin-inline-end: 2px;
+}
+.model-view-controls .select-control select {
+  height: 32px;
+  padding-block: 4px;
+}
+.model-source-view {
+  display: flex;
+  flex-direction: column;
   height: 100%;
+}
+.model-source-content {
+  flex: 1;
+  min-height: 0;
+}
+.model-source-actions {
+  padding: 0 12px 8px;
+}
+.model-canvas {
+  position: relative;
+  width: 100%;
+  min-height: 0;
+  flex: 1;
 }
 .model-canvas canvas {
   display: block;
@@ -436,6 +490,39 @@ footer {
 }
 .text-view-editable {
   gap: 6px;
+}
+.text-view-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.text-view-controls input[type='search'] {
+  flex: 1 1 90px;
+  min-width: 0;
+}
+.text-view-controls input[type='number'] {
+  width: 64px;
+}
+.binary-controls input[aria-label='Byte offset'] {
+  flex: 1 1 84px;
+  min-width: 64px;
+  max-width: 180px;
+  font-family: var(--mono);
+}
+.text-view-controls .previous svg {
+  transform: rotate(180deg);
+}
+.text-view-controls [aria-pressed='true'] {
+  background: var(--hover);
+}
+.raw-preview[data-wrap] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.raw-preview mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
 }
 .save-status {
   display: flex;
@@ -948,6 +1035,8 @@ td[title] {
 .file-filter {
   position: relative;
   flex-shrink: 0;
+  display: flex;
+  gap: 4px;
 }
 .file-filter > .icon {
   position: absolute;
@@ -959,6 +1048,7 @@ td[title] {
 }
 .file-filter input[type='search'] {
   width: 100%;
+  min-width: 0;
   height: 32px;
   padding-inline-start: 30px;
   background: var(--panel);
@@ -978,6 +1068,11 @@ td[title] {
   justify-content: flex-start;
   text-align: left;
   font-size: 12px;
+}
+.file-list .file-filter .icon-button {
+  width: 32px;
+  flex: none;
+  justify-content: center;
 }
 .file-list button span {
   flex: 1;

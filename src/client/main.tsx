@@ -1,5 +1,6 @@
 import {
   Component,
+  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -11,7 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Artifact, Selection } from '../shared/types';
+import type { Artifact, AssetReader, Selection } from '../shared/types';
 import {
   artifactChangedEvent,
   artifactRefreshDelay,
@@ -39,7 +40,10 @@ import { Icon } from './Icon';
 import { SaveStatus } from './SaveStatus';
 import { useSharedView } from './view-session';
 import { useFileDraft, type DraftDecision } from './file-draft';
+import { modelSourceRoot } from './text-source';
 import './style.css';
+
+const TextViewer = lazy(() => import('./viewers/TextViewer'));
 
 class PreviewBoundary extends Component<{ children: ReactNode }, { error?: string }> {
   state: { error?: string } = {};
@@ -58,9 +62,14 @@ class PreviewBoundary extends Component<{ children: ReactNode }, { error?: strin
 }
 function Viewer() {
   const [artifact, setArtifact] = useState<Artifact>();
-  const [activePreview, setActivePreview] = useState<{ owner: Artifact; artifact: Artifact }>();
-  const originalPreview =
-    activePreview && activePreview.owner === artifact ? activePreview.artifact : artifact;
+  const [modelTab, setModelTab] = useState(0);
+  const [activePreview, setActivePreview] = useState<{
+    owner: Artifact;
+    artifact: Artifact;
+    readAsset?: AssetReader;
+  }>();
+  const selectedPreview = activePreview?.owner === artifact ? activePreview : undefined;
+  const originalPreview = selectedPreview?.artifact ?? artifact;
   const draftViewport = useRef<HTMLDivElement>(null);
   const [textDirty, setTextDirty] = useState(false);
   const textDirtyRef = useRef(false);
@@ -78,6 +87,7 @@ function Viewer() {
     setTextDirty(dirty);
   }, []);
   const savedTextPreview = useRef<{ artifact: Artifact; key: string }>(undefined);
+  const [xmlSourceArtifact, setXmlSourceArtifact] = useState<Artifact>();
   const {
     draft,
     controls,
@@ -103,15 +113,29 @@ function Viewer() {
   const input = useRef<HTMLInputElement>(null);
   const referenceInput = useRef<HTMLInputElement>(null);
   const pendingFile = useRef<AbortController | null>(null);
+  const showingXmlSource =
+    !!artifact && activeArtifact === artifact && xmlSourceArtifact === artifact;
+  const openXmlSource = useCallback(
+    (file: Artifact) => {
+      if (controls.hasFileDraft() || openingFile)
+        throw new Error('Finish the open file operation before opening XML source.');
+      if (file !== artifact || !modelSourceRoot(file.format.id))
+        throw new Error('Open a URDF or MuJoCo file in its own Tesseract tab.');
+      setXmlSourceArtifact(file);
+    },
+    [artifact, controls, openingFile],
+  );
   const { addToChat, reference, recordSelection, viewerProps } = useSharedView(
     activeArtifact,
     setMessage,
     setError,
     controls,
+    openXmlSource,
+    showingXmlSource,
   );
   const onPreview = useCallback(
-    (current: Artifact) => {
-      if (artifact) setActivePreview({ owner: artifact, artifact: current });
+    (current: Artifact, readAsset?: AssetReader) => {
+      if (artifact) setActivePreview({ owner: artifact, artifact: current, readAsset });
     },
     [artifact],
   );
@@ -139,6 +163,8 @@ function Viewer() {
       if (controller.signal.aborted || !allowFileSwitch()) releaseLocalFile(next);
       else {
         cancelHostFile();
+        setXmlSourceArtifact(undefined);
+        setModelTab((tab) => tab + 1);
         setArtifact(next);
       }
     } catch (error) {
@@ -162,6 +188,8 @@ function Viewer() {
     const showArtifact = (a: Artifact, savedFrom?: string) => {
       pendingFile.current?.abort();
       setOpeningFile(false);
+      setXmlSourceArtifact(undefined);
+      if (!savedFrom) setModelTab((tab) => tab + 1);
       setArtifact(a);
       setFileWrite((current) =>
         current?.state === 'saved' && current.artifact.id === savedFrom
@@ -317,12 +345,13 @@ function Viewer() {
       setSaving((current) => (current === activeArtifact ? undefined : current));
     }
   };
-  const resolveDraftAsset = useMemo(
+  const readSelectedAsset = selectedPreview?.readAsset;
+  const resolveDraftAsset = useMemo<AssetReader | undefined>(
     () =>
-      draft && !draft.source.id.startsWith('local-')
-        ? (path: string, signal: AbortSignal) => readAsset(draft.source, path, signal)
+      draft
+        ? (readSelectedAsset ?? ((path, signal) => readAsset(draft.source, path, signal)))
         : undefined,
-    [draft],
+    [draft, readSelectedAsset],
   );
   const review = draft && controls.review(draft.preview);
   const previewFailed = draft?.autoSave && draftStatus === 'error';
@@ -380,9 +409,11 @@ function Viewer() {
     if (!Renderer) return null;
     const preserved = savedTextPreview.current;
     const key =
-      preserved?.artifact === renderedArtifact
-        ? preserved.key
-        : `${renderedArtifact.id}-${renderedArtifact.revision}`;
+      renderedArtifact.format.kind === 'model' && !showingXmlSource
+        ? `model-${modelTab}`
+        : preserved?.artifact === renderedArtifact
+          ? preserved.key
+          : `${renderedArtifact.id}-${renderedArtifact.revision}`;
     const textEditor =
       !reviewing && canSaveHostFile(renderedArtifact)
         ? {
@@ -399,6 +430,7 @@ function Viewer() {
               const target = previous?.key === key ? previous.artifact : renderedArtifact;
               const saved = await saveTextHostFile(target, bytes, signal);
               savedTextPreview.current = { artifact: saved, key };
+              setXmlSourceArtifact((current) => (current === target ? saved : current));
               setActivePreview(member ? { owner: saved, artifact: member } : undefined);
               setArtifact(saved);
             },
@@ -413,16 +445,39 @@ function Viewer() {
             </div>
           }
         >
-          <Renderer
-            artifact={renderedArtifact}
-            onSelect={onSelect}
-            onDeselect={onDeselect}
-            onSaveCopy={onSaveCopy}
-            onPreview={reviewing ? undefined : onPreview}
-            textEditor={textEditor}
-            readAsset={reviewing ? resolveDraftAsset : undefined}
-            {...((reviewing || !draft) && viewerProps)}
-          />
+          {!reviewing && showingXmlSource ? (
+            <div className="model-source-view">
+              <div className="model-source-content">
+                <TextViewer
+                  artifact={renderedArtifact}
+                  onSelect={onSelect}
+                  textEditor={textEditor}
+                  autoFocus
+                  {...viewerProps}
+                />
+              </div>
+              <div className="model-source-actions">
+                <button
+                  type="button"
+                  disabled={openingFile || editing || textDirty}
+                  onClick={() => setXmlSourceArtifact(undefined)}
+                >
+                  Preview model
+                </button>
+              </div>
+            </div>
+          ) : (
+            <Renderer
+              artifact={renderedArtifact}
+              onSelect={onSelect}
+              onDeselect={onDeselect}
+              onSaveCopy={onSaveCopy}
+              onPreview={reviewing ? undefined : onPreview}
+              textEditor={textEditor}
+              readAsset={reviewing ? resolveDraftAsset : undefined}
+              {...((reviewing || !draft) && viewerProps)}
+            />
+          )}
         </Suspense>
       </PreviewBoundary>
     );
@@ -527,15 +582,23 @@ function Viewer() {
           void addToChat();
         }}
       >
-        {(!draft || draft.source !== artifact) && (
-          <div className="preview-body" hidden={Boolean(draft)}>
-            {preview}
-          </div>
-        )}
-        {draft && (
+        {artifact?.format.kind === 'model' ? (
           <div className="preview-body" ref={draftViewport}>
-            {renderFile(draft.preview, true)}
+            {draft ? renderFile(draft.preview, true) : preview}
           </div>
+        ) : (
+          <>
+            {(!draft || draft.source !== artifact) && (
+              <div className="preview-body" hidden={Boolean(draft)}>
+                {preview}
+              </div>
+            )}
+            {draft && (
+              <div className="preview-body" ref={draftViewport}>
+                {renderFile(draft.preview, true)}
+              </div>
+            )}
+          </>
         )}
         {(canFullscreen || (!draft && saveCopy && saveCopy.artifact === activeArtifact)) && (
           <div className="preview-actions" role="group" aria-label="Preview actions">

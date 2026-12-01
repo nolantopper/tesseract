@@ -10,6 +10,8 @@ import McapVisiblePane from './McapVisiblePane';
 import PreviewPane from '../PreviewPane';
 import { updateMcapView, type McapView } from './mcap-review';
 import { sampleMcap } from './mcap-file';
+import { recordingRange, recordingTimestamp } from './playback-view';
+import { usePreviewCommand } from './preview-command';
 
 const labelSeconds = (time: bigint) => (Number(time) / 1e9).toFixed(3);
 
@@ -43,6 +45,7 @@ export default function McapViewer({
       : initial;
   });
   const [playing, setPlaying] = useState(false);
+  const [loop, setLoop] = useState(false);
   const [seekRevision, setSeekRevision] = useState(0);
   const readVideoTime = useRef<(() => bigint | undefined) | null>(null);
   const sampleController = useRef<AbortController | null>(null);
@@ -81,8 +84,9 @@ export default function McapViewer({
     multiple || Boolean(firstTopic && info && !isCamera(firstTopic) && !isPlot(info, firstTopic));
 
   useEffect(() => {
-    if (info) onContext?.({ kind: 'mcap', ...view, cameraChannelIds, plotChannelIds, playing });
-  }, [view, cameraChannelIds, plotChannelIds, playing, info, onContext]);
+    if (info)
+      onContext?.({ kind: 'mcap', ...view, cameraChannelIds, plotChannelIds, playing, loop });
+  }, [view, cameraChannelIds, plotChannelIds, playing, loop, info, onContext]);
   useEffect(
     () => () => {
       sampleController.current?.abort();
@@ -90,8 +94,8 @@ export default function McapViewer({
     [],
   );
 
-  const commit = (next: McapView) => {
-    setPlaying(false);
+  const commit = (next: McapView, play = false) => {
+    setPlaying(play);
     setView(next);
     setSeekRevision((revision) => revision + 1);
   };
@@ -105,12 +109,44 @@ export default function McapViewer({
     playing: playing && usesRecordingClock,
     timestamp,
     end: upper,
+    loopStart: loop ? lower : undefined,
+    seekRevision,
     onTime: updateTime,
     onPlayingChange: setPlaying,
+  });
+  usePreviewCommand(command, onCommandResult, 'playback', (action) => {
+    if (!info) throw new Error('No recording is available.');
+    if (action.playing && !panes.length) throw new Error('Select a topic before playing.');
+    const currentView = current.current;
+    const timestampNs = readVideoTime.current?.()?.toString() ?? currentView.timestampNs;
+    if (action.seek !== undefined || action.range !== undefined || action.playing) {
+      const next = updateMcapView(
+        { ...currentView, timestampNs },
+        {
+          kind: 'mcap_view',
+          timestampNs:
+            action.seek === undefined ? undefined : String(recordingTimestamp(action.seek, start)),
+          range: action.range ? recordingRange(action.range, start) : action.range,
+        },
+        info,
+      );
+      if (action.playing && next.timestampNs === (next.range?.endNs ?? info.endTime))
+        next.timestampNs = next.range?.startNs ?? info.startTime;
+      if (
+        action.seek !== undefined ||
+        action.range !== undefined ||
+        next.timestampNs !== timestampNs
+      )
+        commit(next, action.playing ?? false);
+      else setPlaying(true);
+    } else if (action.playing === false) setPlaying(false);
+    if (action.loop !== undefined) setLoop(action.loop);
+    return 'Updated recording playback.';
   });
 
   useEffect(() => {
     if (!info || !command || command.id === handled.current) return;
+    if (command.action.kind === 'playback') return;
     handled.current = command.id;
     try {
       if (command.action.kind === 'undo') {
@@ -205,6 +241,8 @@ export default function McapViewer({
     end: upper,
     timestamp,
     playing,
+    loop,
+    seekRevision,
     onTime: updateTime,
     onPlayingChange: setPlaying,
     onSeek: (time: bigint) => commit({ ...current.current, timestampNs: String(time) }),
@@ -287,6 +325,7 @@ export default function McapViewer({
                     range={view.range}
                     seekRevision={seekRevision}
                     playing={playing}
+                    loop={loop}
                     synchronized={multiple}
                     readTimeRef={multiple ? undefined : readVideoTime}
                     captureRef={topic.id === firstCamera ? captureRef : undefined}

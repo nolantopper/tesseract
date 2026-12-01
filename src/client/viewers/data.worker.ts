@@ -17,10 +17,10 @@ function inspectNetCdf(data: ArrayBuffer) {
     dimensions: reader.dimensions,
     attributes: reader.globalAttributes,
     variables: reader.variables.map((variable) => {
-      const count = variable.dimensions.reduce(
-        (total, id) => total * (reader.dimensions[id]?.size || reader.recordDimension.length),
-        1,
+      const shape = variable.dimensions.map(
+        (id) => reader.dimensions[id]?.size || reader.recordDimension.length,
       );
+      const count = shape.reduce((total, size) => total * size, 1);
       let preview: ReturnType<NetCDFReader['getDataVariable']> | string =
         'Variable exceeds 10,000 value preview limit';
       if (count <= valueLimit) {
@@ -36,6 +36,7 @@ function inspectNetCdf(data: ArrayBuffer) {
       }
       return {
         ...variable,
+        shape,
         preview,
       };
     }),

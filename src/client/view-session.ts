@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Artifact, Selection } from '../shared/types';
 import type {
+  ContainerNavigation,
   ViewCommand,
   FaceMeasurement,
   ViewIdentity,
@@ -26,6 +27,7 @@ import type { DraftControls } from './file-draft';
 type Session = {
   active: boolean;
   context: ViewerContext | null;
+  container?: ContainerNavigation;
   selection?: Selection;
   sharedSelection?: Selection;
   timeImage?: string;
@@ -80,6 +82,7 @@ function snapshot(artifact: Artifact, session: Session, live = false): ViewSnaps
     format: artifact.format.id,
     size: artifact.size,
     context: session.context,
+    container: session.container,
     selected: (selection || session.item) && {
       objectId: last?.objectId,
       objectName: last?.objectName?.slice(0, 200),
@@ -122,6 +125,8 @@ export function useSharedView(
   setMessage: (message: string) => void,
   setError: (message: string) => void,
   edits: DraftControls,
+  openXmlSource: LivePanel['openXmlSource'],
+  showingXmlSource: boolean,
 ) {
   const session = useMemo<Session>(
     () => ({
@@ -186,12 +191,14 @@ export function useSharedView(
     livePanel.current = {
       artifact,
       edits,
+      openXmlSource,
+      showingXmlSource,
       read: () => snapshot(artifact, session, true),
       capture: () => capture(session, true),
       change: async (action, signal, save) => {
         let measurementFaces: ViewCommand['measurementFaces'];
         try {
-          validateViewAction(session.context, action);
+          validateViewAction(session.context, action, session.container);
           if (action.kind === 'measure_faces')
             measurementFaces = selectedFacePair(snapshot(artifact, session, true).selected?.parts);
         } catch (error) {
@@ -225,7 +232,7 @@ export function useSharedView(
       livePanel.current = undefined;
       lifetime.abort();
     };
-  }, [artifact, session, startCommand, clearCommand, edits]);
+  }, [artifact, session, startCommand, clearCommand, edits, openXmlSource, showingXmlSource]);
   const isModel = artifact?.format.kind === 'model';
   const attachment = (content: ViewSnapshot) => {
     const group = content.name;
@@ -270,6 +277,12 @@ export function useSharedView(
   const onContext = useCallback(
     (context: ViewerContext | null) => {
       session.context = context;
+    },
+    [session],
+  );
+  const onContainerContext = useCallback(
+    (context: ContainerNavigation) => {
+      session.container = context;
     },
     [session],
   );
@@ -528,6 +541,7 @@ export function useSharedView(
           ? chatSelection.ids[0]
           : undefined,
       onContext,
+      onContainerContext,
       onCommandResult,
       captureRef: session.captureRef,
       resolvePartRef: session.resolvePartRef,

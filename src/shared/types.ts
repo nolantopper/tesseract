@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { RefObject } from 'react';
 import type {
+  ContainerNavigation,
   FaceMeasurement,
   SelectedPart,
   SharedItem,
@@ -81,11 +82,13 @@ export type Selection = {
   channelId?: number;
   item?: SharedItem;
 };
+export type AssetReader = (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+
 export interface ViewerProps {
   artifact: Artifact;
   onSelect: (selection: Selection) => void;
   onDeselect?: (artifact: Artifact) => void;
-  onPreview?: (artifact: Artifact) => void;
+  onPreview?: (artifact: Artifact, readAsset?: AssetReader) => void;
   textEditor?: {
     dirty: boolean;
     busy: boolean;
@@ -93,7 +96,7 @@ export interface ViewerProps {
     registerFlush: (flush: (signal: AbortSignal) => Promise<void>) => () => void;
     save: (bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal, member?: Artifact) => Promise<void>;
   };
-  readAsset?: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+  readAsset?: AssetReader;
   breadcrumbs?: readonly { name: string; navigate?: () => void }[];
   onShareSelection?: (objectId: string) => void;
   onShareTime?: (selection: Selection, image?: string) => void;
@@ -102,6 +105,7 @@ export interface ViewerProps {
   chatPartIds?: readonly string[];
   onSaveCopy?: (save?: () => Promise<void>) => void;
   onContext?: (context: ViewerContext | null) => void;
+  onContainerContext?: (context: ContainerNavigation) => void;
   command?: ViewCommand & { signal?: AbortSignal };
   onCommandResult?: (
     id: string,

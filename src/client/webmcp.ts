@@ -20,6 +20,12 @@ import {
   readRange,
 } from './backend';
 import { fileEditAction, fileEditActions, prepareFileEdit, usdPath } from './file-edit-actions';
+import {
+  fastEditAction,
+  fastEditActions,
+  prepareFastFileEdit,
+  prepareGltfEdit,
+} from './fast-file-edit';
 import type { DraftControls } from './file-draft';
 import type { StlTask } from './viewers/geometry.worker';
 import { stlEditLimit, stlTriangleLimit, type StlPoint } from './viewers/stl-mesh';
@@ -27,6 +33,8 @@ import { stlEditLimit, stlTriangleLimit, type StlPoint } from './viewers/stl-mes
 export type LivePanel = {
   artifact: Artifact;
   edits: DraftControls;
+  openXmlSource: (artifact: Artifact) => void;
+  showingXmlSource: boolean;
   read: () => ViewSnapshot;
   capture: () => string | undefined;
   change: (action: ViewAction, signal?: AbortSignal, save?: true) => Promise<unknown>;
@@ -59,6 +67,7 @@ const stagedFileIdentity = fileIdentity.extend({
 const modelEditInput = fileIdentity.extend({ action: modelEditAction });
 const stageBytesInput = stagedFileIdentity.extend({ edits: byteEdits });
 const stageEditInput = stagedFileIdentity.extend({ action: fileEditAction });
+const stageFastEditInput = stagedFileIdentity.extend({ action: fastEditAction });
 const stageSceneInput = stagedFileIdentity.extend({ edits: gltfSceneEdits });
 const offset = z.number().int().nonnegative();
 const encodedBytes = z.base64().max(24_000);
@@ -197,8 +206,9 @@ const finishEditInput = fileIdentity.extend({
       'Defaults to saving the reviewed edit to the original writable file. Choose copy explicitly to export.',
     ),
 });
-const readBytesInput = z
-  .object({
+const readBytesInput = fileIdentity
+  .partial()
+  .extend({
     offset,
     length: z.number().int().min(1).max(16_384),
   })
@@ -212,15 +222,18 @@ const decodeBytes = (value: string) => Uint8Array.from(atob(value), (byte) => by
 
 function readPanel(panel: LivePanel, includeImage?: boolean) {
   const artifact = panel.artifact;
+  const snapshot = panel.read();
   const draft = panel.edits.review(artifact);
   const canStage = !artifact.entries;
   const view = {
     artifactId: artifact.id,
     revision: artifact.revision,
     ...(!artifact.id.startsWith('local-') && { path: artifact.path }),
-    snapshot: panel.read(),
+    ...(panel.showingXmlSource && { view: 'xml' }),
+    snapshot,
     editing: {
-      fileActions: canStage ? fileEditActions(artifact) : [],
+      fastActions: fastEditActions(artifact, snapshot.context),
+      fileActions: canStage ? fileEditActions(artifact, snapshot.context) : [],
       scene: canStage && ['glb', 'gltf'].includes(artifact.format.id),
       drill: canStage && artifact.format.id === 'glb',
       stlGeometry: canStage && artifact.format.id === 'stl' && artifact.size <= stlEditLimit,
@@ -355,6 +368,22 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       },
     },
     {
+      name: 'tesseract_open_xml_source',
+      description:
+        'Show the current URDF or MuJoCo file as XML in its Tesseract tab. Use only when the user asks to view or manually edit the XML source. Use tesseract_stage_file_edit when the user asks you to make the edit. Read the current artifact ID and revision from tesseract_read_view.',
+      inputSchema: z.toJSONSchema(fileIdentity),
+      annotations: { readOnlyHint: false, consequentialHint: false },
+      execute(input, options) {
+        const args = fileIdentity.safeParse(input);
+        if (!args.success) return { error: 'Provide the open file’s ID and revision.' };
+        return withFile(args.data, async (panel) => {
+          options?.signal?.throwIfAborted();
+          panel.openXmlSource(panel.artifact);
+          return { view: 'xml' };
+        });
+      },
+    },
+    {
       name: 'tesseract_measure_faces',
       description:
         'Measure the shortest straight-line distance between the two selected mesh faces in the current pose. Report the face names, unit and whether the gap runs along one axis or diagonally using worldDelta from first face to second. Curved surfaces use their displayed tessellation.',
@@ -370,7 +399,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_change_view',
       description:
-        'Change this open Tesseract preview. Use fit_model to frame the whole 3D model, zoom_model with direction in or out to change camera distance, or focus_model_part with an objectId from context.objects to frame that part. Use set_model_axes with placement corner (top right), origin, or off to show or hide model axes. Use corner if the user gives no placement. Point at a model part with highlight_part and an objectId from context.objects. Supply face.kind and face.index for a specific face. Use clear_highlight to dismiss it. For all recording topics use mcap_view with layout.allTopics set to true. Changes apply to the preview.',
+        'Change this open Tesseract preview. Use fit_model, zoom_model, orbit_model, pan_model, or set_model_view for the 3D camera. Use focus_model_part or isolate_model_part with an objectId from context.objects, and show_model_parts to end isolation. Use set_model_axes with placement corner, origin, or off. Point at a part or face with highlight_part and dismiss with clear_highlight. Use image_view for zoom, pan, page, or frame. Use text_view to find text, jump to a line, or wrap. Use table_view to page, sort, filter, or select rows and columns. Use array_view to choose a dataset or decoded value range. Use map_view to zoom, pan, fit, or focus a feature. Use ml_view to choose a graph, section, filter, page, or item. Use container_view to filter entries, or open or navigate entries in the live tab. Use binary_view to display up to 512 bytes at an offset. Use playback to play, pause, seek, set or clear a range, or loop audio, video, and recordings. Use volume for audio or video, and step for supported video frames or decoded ROS messages. For all recording topics use mcap_view with layout.allTopics set to true. These changes apply to the preview.',
       inputSchema: z.toJSONSchema(changeInput),
       annotations: { readOnlyHint: false },
       execute(input, options) {
@@ -431,6 +460,28 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       },
     },
     {
+      name: 'tesseract_stage_fast_edit',
+      description:
+        'Apply a shared fast edit to the open file. Read its artifact ID, revision, selection, and editing.fastActions with tesseract_read_view. Supported actions are transform, rename, set_value, trim, and replace_entry. The format determines the available operations and uses its native writer. Writable edits autosave after preview; set previewOnly to review first. For other edits use an existing format-specific tool or tesseract_stage_file_replacement.',
+      inputSchema: z.toJSONSchema(stageFastEditInput),
+      annotations: { readOnlyHint: false, consequentialHint: true },
+      execute(input, options) {
+        const args = stageFastEditInput.safeParse(input);
+        if (!args.success) return { error: 'Invalid fast edit. Check its fields and target.' };
+        return withFile(args.data, (panel) => {
+          const { artifact, edits } = panel;
+          const snapshot = panel.read();
+          return edits.stage(
+            artifact,
+            (file, signal, original) =>
+              prepareFastFileEdit(file, original, snapshot, args.data.action, signal),
+            options?.signal,
+            args.data.previewOnly,
+          );
+        });
+      },
+    },
+    {
       name: 'tesseract_stage_file_edit',
       description:
         'Preview a format-aware edit. Use import_usd_asset in a USDZ scene to add a workspace model file, or duplicate_usd_part to copy a selected part or imported model. Read the file revision, available actions, and selected USD prim path (usdPrimPath) with tesseract_read_view. Writable file edits autosave after the preview loads. Set previewOnly to review first.',
@@ -464,11 +515,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
           if (format !== 'glb' && format !== 'gltf') throw new Error('Open a GLB or glTF scene.');
           return edits.stage(
             artifact,
-            async (file, signal) => {
-              const { editGltfScene } = await import('./viewers/gltf-scene-edits');
-              const source = await readBytes(file, undefined, false, signal);
-              return editGltfScene(source, format, args.data.edits);
-            },
+            (file, signal) => prepareGltfEdit(file, args.data.edits, signal),
             options?.signal,
             args.data.previewOnly,
           );
@@ -750,7 +797,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_stage_file_replacement',
       description:
-        'Stage an externally edited version in the original file’s tab. Writable file replacements autosave after the preview loads. Supply a same-format file in a configured workspace folder or small base64 bytes.',
+        'Edit the open file when no built-in action fits. Use a script, library, or editor to make a same-format working copy, then pass its path in a configured workspace folder or small base64 bytes. Read the open file ID and revision with tesseract_read_view. The original tab previews the result and autosaves when writable. Set previewOnly to review first.',
       inputSchema: z.toJSONSchema(stageReplacementInput),
       annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {
@@ -790,7 +837,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_read_file_bytes',
       description:
-        'Read a byte range of the open file as base64. Returns the artifact ID and revision needed to save edits.',
+        'Read a byte range of the open file as base64. Use this to make a working copy when the tab has no accessible path. Pass the same artifact ID and revision with each range to read a consistent version.',
       inputSchema: z.toJSONSchema(readBytesInput),
       annotations: { readOnlyHint: true },
       async execute(input, options) {
@@ -799,8 +846,15 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
         const artifact = getPanel()?.artifact;
         if (!artifact) return { error: 'Open a file in this Tesseract tab.' };
         try {
-          const { offset, length } = args.data;
+          const { offset, length, artifactId, revision } = args.data;
+          if (
+            (artifactId !== undefined || revision !== undefined) &&
+            (artifact.id !== artifactId || artifact.revision !== revision)
+          )
+            return { error: 'The open file changed. Read it again before copying.' };
           const bytes = await readRange(artifact, offset, length, options?.signal);
+          if (getPanel()?.artifact !== artifact)
+            return { error: 'The open file changed. Read it again before copying.' };
           return {
             artifactId: artifact.id,
             revision: artifact.revision,

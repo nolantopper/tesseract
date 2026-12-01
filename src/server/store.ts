@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import type { Stats } from 'node:fs';
-import { detectFormat } from '../shared/formats.js';
+import { detectFormat, formatProbeSize } from '../shared/formats.js';
 import type { Artifact, Selection } from '../shared/types.js';
 import { selectionKey } from '../shared/view.js';
 import { FileAccess } from './files.js';
@@ -49,7 +49,7 @@ export class ArtifactStore {
       const revision = fileRevision(file.stat);
       const existing = [...this.artifacts.values()].find((a) => a.path === file.path);
       if (existing?.revision === revision) return existing;
-      const head = Buffer.alloc(Math.min(512, file.stat.size));
+      const head = Buffer.alloc(Math.min(formatProbeSize(file.path), file.stat.size));
       await file.handle.read(head, 0, head.length, 0);
       const artifact: Artifact = {
         id: existing?.id ?? randomUUID(),

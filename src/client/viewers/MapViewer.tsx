@@ -1,15 +1,58 @@
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import {
+  Fragment,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+} from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { Icon } from '../Icon';
 import Select from '../Select';
 import { useStructuredPreview } from './use-structured-preview';
+import { usePreviewCommand } from './preview-command';
 import type { MapFeature, MapPoint, MapPreview } from './structured';
 import './structured.css';
 
-const fitted = { scale: 1, x: 0, y: 0 };
+const fitted: { scale: number; x: number; y: number; center?: MapPoint } = { scale: 1, x: 0, y: 0 };
 type Shape = { feature: MapFeature; stroke: Path2D; area: Path2D; markers: Path2D };
 
-export default function MapViewer({ artifact, readAsset, onShareItem, sharedItemId }: ViewerProps) {
+function fittedScale(
+  [left, bottom, right, top]: MapPreview['bounds'],
+  width: number,
+  height: number,
+) {
+  return Math.min(
+    Math.max(1, width - 36) / Math.max(1e-7, right - left),
+    Math.max(1, height - 36) / Math.max(1e-7, top - bottom),
+  );
+}
+
+function featureBounds(feature: MapFeature): MapPreview['bounds'] {
+  const bounds: MapPreview['bounds'] = [Infinity, Infinity, -Infinity, -Infinity];
+  const include = (points: MapPoint[]) => {
+    for (const [x, y] of points) {
+      bounds[0] = Math.min(bounds[0], x);
+      bounds[1] = Math.min(bounds[1], y);
+      bounds[2] = Math.max(bounds[2], x);
+      bounds[3] = Math.max(bounds[3], y);
+    }
+  };
+  include(feature.points);
+  for (const line of feature.lines) include(line);
+  for (const polygon of feature.polygons) for (const ring of polygon) include(ring);
+  return bounds;
+}
+
+export default function MapViewer({
+  artifact,
+  readAsset,
+  onShareItem,
+  sharedItemId,
+  onContext,
+  command,
+  onCommandResult,
+}: ViewerProps) {
   const { data, error } = useStructuredPreview<MapPreview>(artifact, readAsset);
   const canvas = useRef<HTMLCanvasElement>(null);
   const shapes = useRef<Shape[]>([]);
@@ -17,11 +60,74 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
   const [view, setView] = useState(fitted);
   const [selected, setSelected] = useState('');
   const feature = data?.features.find(({ id }) => id === selected);
-  const zoom = (factor: number) => {
-    setView((prev) => ({ ...prev, scale: Math.min(50, Math.max(0.2, prev.scale * factor)) }));
-  };
+  const canFocus =
+    feature &&
+    (feature.points.length ||
+      feature.lines.some((line) => line.length) ||
+      feature.polygons.some((polygon) => polygon.some((ring) => ring.length)));
+  function changeView(
+    action: Omit<
+      Extract<NonNullable<ViewerProps['command']>['action'], { kind: 'map_view' }>,
+      'kind'
+    >,
+  ) {
+    const element = canvas.current;
+    if (!element || !data) throw new Error('Wait for the map to load.');
+    if (!action.zoom && !action.pan && !action.featureId && !action.focus)
+      throw new Error('Choose a zoom, pan, or map feature.');
+    const target = action.featureId
+      ? data.features.find(({ id }) => id === action.featureId)
+      : feature;
+    if ((action.featureId || action.focus) && !target)
+      throw new Error('Choose an available map feature.');
+    let next = action.zoom === 'fit' ? fitted : view;
+    if (action.focus && target) {
+      const bounds = featureBounds(target);
+      if (!bounds.every(Number.isFinite)) throw new Error('This feature has no visible geometry.');
+      const base = fittedScale(data.bounds, element.clientWidth, element.clientHeight);
+      const extent = fittedScale(bounds, element.clientWidth, element.clientHeight);
+      const scale = Math.max(
+        1,
+        Math.min(bounds[0] === bounds[2] && bounds[1] === bounds[3] ? 8 : 50, extent / base),
+      );
+      next = {
+        scale,
+        x: 0,
+        y: 0,
+        center: [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2],
+      };
+    }
+    if (action.zoom === 'in' || action.zoom === 'out') {
+      const scale = Math.min(50, Math.max(0.2, next.scale * (action.zoom === 'in' ? 1.25 : 0.8)));
+      const ratio = scale / next.scale;
+      next = { ...next, scale, x: next.x * ratio, y: next.y * ratio };
+    }
+    if (action.pan)
+      next = {
+        ...next,
+        x: next.x + action.pan.x * element.clientWidth,
+        y: next.y + action.pan.y * element.clientHeight,
+      };
+    setView(next);
+    if (action.featureId && target) setSelected(target.id);
+  }
+  usePreviewCommand(command, onCommandResult, 'map_view', (action) => {
+    changeView(action);
+    return 'Updated map view.';
+  });
+  useLayoutEffect(() => {
+    if (!data) return;
+    onContext?.({
+      kind: 'map',
+      features: data.features.slice(0, 200).map(({ id, label }) => ({ id, name: label })),
+      scale: view.scale,
+      offset: [view.x, view.y],
+      featureId: feature?.id,
+      attributes: feature?.details,
+    });
+  }, [data, feature, view, onContext]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = canvas.current;
     const ctx = element?.getContext('2d');
     if (!element || !ctx || !data) return;
@@ -41,15 +147,11 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
       ctx.fillStyle = styles.getPropertyValue('--panel').trim();
       ctx.fillRect(0, 0, width, height);
       const [left, bottom, right, top] = data.bounds;
-      const scale =
-        view.scale *
-        Math.min(
-          Math.max(1, width - 36) / Math.max(1e-7, right - left),
-          Math.max(1, height - 36) / Math.max(1e-7, top - bottom),
-        );
+      const [centerX, centerY] = view.center ?? [(left + right) / 2, (bottom + top) / 2];
+      const scale = view.scale * fittedScale(data.bounds, width, height);
       const project = ([x, y]: MapPoint): MapPoint => [
-        (x - (left + right) / 2) * scale + width / 2 + view.x,
-        ((bottom + top) / 2 - y) * scale + height / 2 + view.y,
+        (x - centerX) * scale + width / 2 + view.x,
+        (centerY - y) * scale + height / 2 + view.y,
       ];
       const trace = (path: Path2D, points: MapPoint[]) => {
         if (!points.length) return;
@@ -215,7 +317,7 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
             className="icon-button"
             title="Zoom out"
             aria-label="Zoom out"
-            onClick={() => zoom(0.8)}
+            onClick={() => changeView({ zoom: 'out' })}
           >
             <Icon name="minus" />
           </button>
@@ -223,7 +325,7 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
             className="icon-button"
             title="Fit map"
             aria-label="Fit map"
-            onClick={() => setView(fitted)}
+            onClick={() => changeView({ zoom: 'fit' })}
           >
             <Icon name="fit" />
           </button>
@@ -231,7 +333,7 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
             className="icon-button"
             title="Zoom in"
             aria-label="Zoom in"
-            onClick={() => zoom(1.25)}
+            onClick={() => changeView({ zoom: 'in' })}
           >
             <Icon name="plus" />
           </button>
@@ -250,7 +352,25 @@ export default function MapViewer({ artifact, readAsset, onShareItem, sharedItem
             </option>
           ))}
         </Select>
+        <button
+          type="button"
+          aria-label="Focus feature"
+          disabled={!canFocus}
+          onClick={() => changeView({ focus: true })}
+        >
+          Focus
+        </button>
       </div>
+      {!!feature?.attributes.length && (
+        <dl className="structured-detail" aria-label="Feature attributes">
+          {feature.attributes.map(([name, value]) => (
+            <Fragment key={name}>
+              <dt>{name}</dt>
+              <dd>{value == null ? '—' : String(value)}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
       {data.note && <div className="preview-note">{data.note}</div>}
     </div>
   );

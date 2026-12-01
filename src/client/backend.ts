@@ -9,10 +9,11 @@ import SummaryWorker from './viewers/mcap-summary.worker?worker&inline';
 import type { McapInfo } from '../shared/types';
 import { artifactResponse, type Artifact, type Selection } from '../shared/types';
 import { artifactFileInput } from '../shared/file-entrypoint';
-import { detectFormat, formats } from '../shared/formats';
+import { detectFormat, formatProbeSize, formats } from '../shared/formats';
 import { hostResourceContent, hostResourceFile, hostPreviewLimit } from './host-file';
 import { version } from '../shared/version';
 import { ModelContext, modelContextHostState } from './model-context';
+import { modelSourceRoot, textLimit } from './text-source';
 import { resolveAssetPath } from '../shared/asset-path';
 import {
   viewCommand,
@@ -45,7 +46,13 @@ let displayMode: McpUiDisplayMode = 'inline';
 let modelContext: ModelContext | undefined;
 let pendingHostFile: AbortController | undefined;
 let reloadHostFile:
-  ((saved?: { file?: File; etag: string; previousId: string }) => Promise<void>) | undefined;
+  | ((saved?: {
+      file?: File;
+      etag: string;
+      previousId: string;
+      assetPath?: string;
+    }) => Promise<void>)
+  | undefined;
 let hostFile:
   | {
       id: string;
@@ -54,6 +61,7 @@ let hostFile:
       writable?: boolean;
       etag?: string;
       writeRevision?: string;
+      assetPath?: string;
     }
   | undefined;
 let hostWatch:
@@ -103,6 +111,13 @@ function watchHostFile(app: App, uri: string) {
 export const canRetryHostFile = () => reloadHostFile !== undefined;
 export async function retryHostFile() {
   await reloadHostFile?.();
+}
+
+function offersIndexedTextEditing(artifact: Artifact) {
+  return (
+    (artifact.size <= previewLimit && /\.(zip|cbz)$/i.test(artifact.name)) ||
+    (artifact.size <= textLimit && Boolean(modelSourceRoot(artifact.format.id)))
+  );
 }
 export function cancelHostFile() {
   pendingHostFile?.abort();
@@ -154,30 +169,35 @@ export async function connect(
     hostFile = undefined;
     watchHostFile(app, resourceUri);
     reloadHostFile = async (saved) => {
-      const showHostFile = (artifact: Artifact, writable?: boolean, etag?: string) => {
-        hostFile = {
+      pendingHostFile?.abort();
+      pendingHostFile = new AbortController();
+      const { signal } = pendingHostFile;
+      const showHostFile = async (artifact: Artifact, writable?: boolean, etag?: string) => {
+        const indexed = !artifact.id.startsWith('local-');
+        const active = (hostFile = {
           id: artifact.id,
           uri: resourceUri,
           name,
           writable,
           etag,
           writeRevision: writable ? artifact.revision : undefined,
-        };
-        onArtifact(artifact, saved?.previousId);
+          assetPath: indexed ? artifact.path : saved?.assetPath,
+        });
+        if (indexed && offersIndexedTextEditing(artifact))
+          await confirmHostFileWriteAccess(artifact, signal);
+        if (!signal.aborted && hostFile === active) onArtifact(artifact, saved?.previousId);
       };
-      pendingHostFile?.abort();
-      pendingHostFile = new AbortController();
-      const { signal } = pendingHostFile;
       let inspectionError: unknown;
       try {
         if (saved?.file) {
           const artifact = await openLocalFile(saved.file, signal);
           if (signal.aborted) releaseLocalFile(artifact);
-          else showHostFile(artifact, true, saved.etag);
+          else await showHostFile(artifact, true, saved.etag);
           return;
         }
         // Workspace files keep bounded reads and linked assets inside the configured roots.
-        if (workspaceExtensions.has(name.toLowerCase().split('.').pop() ?? '')) {
+        const extension = name.toLowerCase().split('.').pop() ?? '';
+        if (workspaceExtensions.has(extension) || extension === 'xml') {
           try {
             const { artifact } = artifactResponse.parse(
               await tool('artifact_open_host_file', {}, signal),
@@ -185,16 +205,11 @@ export async function connect(
             if (/\.mcap$/i.test(name) && !artifact.mcap)
               throw new Error(artifact.warning ?? 'No indexed MCAP summary was returned.');
             if (signal.aborted) return;
-            // Writable ZIPs offer text editing as soon as a supported entry opens.
-            if (/\.(zip|cbz)$/i.test(name) && artifact.size <= previewLimit) {
-              const active = { id: artifact.id, uri: resourceUri, name };
-              hostFile = active;
-              await confirmHostFileWriteAccess(artifact, signal);
-              if (!signal.aborted && hostFile === active) onArtifact(artifact, saved?.previousId);
-            } else {
-              showHostFile(artifact);
+            // Keep ordinary .xml files on the host text path.
+            if (extension !== 'xml' || modelSourceRoot(artifact.format.id)) {
+              await showHostFile(artifact);
+              return;
             }
-            return;
           } catch (error) {
             signal.throwIfAborted();
             inspectionError = error;
@@ -216,7 +231,7 @@ export async function connect(
         else {
           const content = hostResourceContent(resource, resourceUri);
           const metadata = resourceMetadata.safeParse(content._meta?.['openai/resource']).data;
-          showHostFile(
+          await showHostFile(
             artifact,
             'blob' in content && Boolean(metadata?.writable && metadata.etag),
             metadata?.etag,
@@ -535,16 +550,26 @@ async function writeHostSave(
   }
 }
 
-function reloadAfterSave(active: NonNullable<typeof hostFile>, bytes: Uint8Array, etag: string) {
+function reloadAfterSave(
+  active: NonNullable<typeof hostFile>,
+  bytes: Uint8Array,
+  etag: string,
+  onReload?: () => void,
+) {
   // Let the editor report success before the new revision invalidates its preview session.
-  window.setTimeout(() => {
-    if (hostFile !== active) return;
-    const source = localFiles.get(active.id);
-    void reloadHostFile?.({
-      file: source && new File([bytes.slice()], active.name, { type: source.type }),
-      etag,
-      previousId: active.id,
-    });
+  window.setTimeout(async () => {
+    try {
+      if (hostFile !== active) return;
+      const source = localFiles.get(active.id);
+      await reloadHostFile?.({
+        file: source && new File([bytes.slice()], active.name, { type: source.type }),
+        etag,
+        previousId: active.id,
+        assetPath: active.assetPath,
+      });
+    } finally {
+      onReload?.();
+    }
   }, 0);
   return { name: active.name, size: bytes.byteLength, outcome: 'saved' as const };
 }
@@ -560,11 +585,12 @@ export async function saveHostFile(
   artifact: Artifact,
   bytes: ArrayBuffer | Uint8Array,
   signal?: AbortSignal,
+  onReload?: () => void,
 ) {
   const next = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const pending = await versionedHostSave(artifact, signal);
   const etag = await writeHostSave(pending, next, signal, artifact);
-  return reloadAfterSave(pending.active, next, etag);
+  return reloadAfterSave(pending.active, next, etag, onReload);
 }
 
 export async function saveTextHostFile(
@@ -650,7 +676,7 @@ export async function state(
       if (
         watch &&
         current.revision !== artifact.revision &&
-        /\.(zip|cbz)$/i.test(current.name) &&
+        offersIndexedTextEditing(current) &&
         canApply?.() !== false
       )
         await confirmHostFileWriteAccess(current, signal);
@@ -731,7 +757,7 @@ export function clearSelection(artifact: Artifact) {
 export async function openLocalFile(file: File, signal: AbortSignal): Promise<Artifact> {
   const format = detectFormat(
     file.name,
-    new Uint8Array(await file.slice(0, 512).arrayBuffer()),
+    new Uint8Array(await file.slice(0, formatProbeSize(file.name)).arrayBuffer()),
     file.type,
   );
   signal.throwIfAborted();
@@ -861,9 +887,14 @@ export async function openPath(path: string, signal?: AbortSignal): Promise<Arti
 
 export async function readAsset(artifact: Artifact, path: string, signal: AbortSignal) {
   signal.throwIfAborted();
-  if (artifact.id.startsWith('local-') || /^(?:package|model):/i.test(path))
+  const source = artifact.id.startsWith('local-')
+    ? hostFile?.id === artifact.id
+      ? hostFile.assetPath
+      : undefined
+    : artifact.path;
+  if (!source || /^(?:package|model):/i.test(path))
     throw new Error(`Open the containing folder or ZIP to load “${path}”.`);
-  const dependency = await openPath(resolveAssetPath(artifact.path, path), signal);
+  const dependency = await openPath(resolveAssetPath(source, path), signal);
   if (dependency.entries) throw new Error(`Asset is a folder: ${path}`);
   return readBytes(dependency, undefined, false, signal);
 }

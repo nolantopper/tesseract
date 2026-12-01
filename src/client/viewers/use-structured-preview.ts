@@ -11,7 +11,8 @@ export function useStructuredPreview<T extends StructuredOutput>(
   const [data, setData] = useState<T>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const send = useRef<(request: StructuredRequest) => void>(undefined);
+  const send =
+    useRef<(request: StructuredRequest, validate?: (data: T) => void) => Promise<T>>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -19,13 +20,24 @@ export function useStructuredPreview<T extends StructuredOutput>(
     let worker: Worker | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let bytes = 0;
+    let pending:
+      | {
+          resolve: (data: T) => void;
+          reject: (error: unknown) => void;
+          validate?: (data: T) => void;
+        }
+      | undefined;
     const stop = () => {
       clearTimeout(timer);
       controller.abort();
       worker?.terminate();
       send.current = undefined;
+      pending?.reject(new Error('Preview closed.'));
+      pending = undefined;
     };
     const fail = (message: string) => {
+      pending?.reject(new Error(message));
+      pending = undefined;
       stop();
       setError(message);
       setLoading(false);
@@ -52,8 +64,21 @@ export function useStructuredPreview<T extends StructuredOutput>(
           if (result.kind === 'result' || result.kind === 'error') {
             clearTimeout(timer);
             setLoading(false);
-            if (result.kind === 'result') setData(result.data as T);
-            else setError(result.error);
+            const request = pending;
+            pending = undefined;
+            if (result.kind === 'result') {
+              const next = result.data as T;
+              try {
+                request?.validate?.(next);
+                setData(next);
+                request?.resolve(next);
+              } catch (error) {
+                request?.reject(error);
+              }
+            } else {
+              setError(result.error);
+              request?.reject(new Error(result.error));
+            }
             return;
           }
           const sendBytes = (value: ArrayBuffer) => {
@@ -89,14 +114,18 @@ export function useStructuredPreview<T extends StructuredOutput>(
           }
         };
         parser.onerror = () => fail('Preview worker unavailable.');
-        send.current = (request) => {
+        send.current = (request, validate) => {
+          if (pending) return Promise.reject(new Error('Wait for the current preview page.'));
           bytes = 0;
           setLoading(true);
           setError('');
           schedule();
-          post({ kind: 'inspect', format: artifact.format.id, size: artifact.size, request });
+          return new Promise<T>((resolve, reject) => {
+            pending = { resolve, reject, validate };
+            post({ kind: 'inspect', format: artifact.format.id, size: artifact.size, request });
+          });
         };
-        send.current({});
+        void send.current({}).catch(() => {});
       })
       .catch((error: unknown) => {
         if (!signal.aborted)
@@ -108,6 +137,8 @@ export function useStructuredPreview<T extends StructuredOutput>(
     data,
     loading,
     error,
-    inspect: (request: StructuredRequest) => send.current?.(request),
+    inspect: (request: StructuredRequest, validate?: (data: T) => void) =>
+      send.current?.(request, validate) ??
+      Promise.reject(new Error('Wait for the preview to load.')),
   };
 }

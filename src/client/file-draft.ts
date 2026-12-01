@@ -60,6 +60,7 @@ export function useFileDraft(
   const [rendered, setRendered] = useState<{ draft: Draft; status: DraftStatus }>();
   const status = rendered && rendered.draft === draft ? rendered.status : 'loading';
   const operation = useRef<AbortController>(undefined);
+  const savedDraft = useRef<Draft>(undefined);
   const active = useRef({ owner, source, draft, status });
   useLayoutEffect(() => {
     active.current = { owner, source, draft, status };
@@ -125,6 +126,8 @@ export function useFileDraft(
       const current = active.current;
       if ((current.draft?.preview ?? current.source) !== file)
         throw new Error('The open file changed. Read it again before editing.');
+      if (current.draft && current.draft === savedDraft.current)
+        throw new Error('Wait for the saved file to open.');
       return current;
     }
     return {
@@ -186,11 +189,23 @@ export function useFileDraft(
           }
           if (!canSaveHostFile(draft.source))
             throw new Error('Open the original in a writable Codex file tab or save a copy.');
-          const result = await saveHostFile(draft.source, bytes, stopped);
-          if (active.current.draft === draft) {
-            active.current = { ...active.current, draft: undefined, status: 'loading' };
-            setDraft(undefined);
-          }
+          const closeDraft = () => {
+            if (savedDraft.current === draft) savedDraft.current = undefined;
+            if (active.current.draft === draft) {
+              active.current = { ...active.current, draft: undefined, status: 'loading' };
+              setDraft((current) => (current === draft ? undefined : current));
+            }
+          };
+          // Keep displaying the edited model until the host publishes the saved revision.
+          const keepPreview = draft.owner === draft.source && draft.preview.format.kind === 'model';
+          const result = await saveHostFile(
+            draft.source,
+            bytes,
+            stopped,
+            keepPreview ? closeDraft : undefined,
+          );
+          if (keepPreview) savedDraft.current = draft;
+          else closeDraft();
           return result;
         } finally {
           end();

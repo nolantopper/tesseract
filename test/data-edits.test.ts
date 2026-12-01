@@ -17,6 +17,7 @@ import { mapPreview, renameMapFeature } from '../src/client/viewers/map-preview.
 import { editNetCdfValue } from '../src/client/viewers/netcdf-edits.js';
 import { editSqliteCell, TableReader } from '../src/client/viewers/table-preview.js';
 import { editNpyValue, inspectNpy } from '../src/shared/numpy.js';
+import { withTfliteDescriptionField } from './tflite-fixture.js';
 
 const fixture = async (path: string) =>
   Uint8Array.from(await readFile(new URL(path, import.meta.url))).buffer;
@@ -128,25 +129,9 @@ test('ONNX, Safetensors, and GGUF write descriptions and retain model graphs and
 });
 
 test('TensorFlow Lite repoints an existing description while preserving graphs', async () => {
-  const original = new Uint8Array(await structured('add.tflite'));
-  const view = new DataView(original.buffer);
-  const root = view.getUint32(0, true);
-  const vtable = root - view.getInt32(root, true);
-  const size = view.getUint16(vtable + 2, true);
-  const field = root + size;
-  const fixture = new Uint8Array(original.length + 16);
-  fixture.set(original.subarray(0, field));
-  fixture.set(original.subarray(field), field + 8);
-  const layout = new DataView(fixture.buffer);
-  layout.setUint16(vtable + 2, size + 4, true);
-  layout.setUint16(vtable + 10, size, true);
-  for (const slot of [1, 2, 4]) {
-    const pointer = root + layout.getUint16(vtable + 4 + slot * 2, true);
-    layout.setUint32(pointer, layout.getUint32(pointer, true) + 8, true);
-  }
-  layout.setUint32(field, original.length + 8 - field, true);
-  const before = inspectTflite(fixture.buffer);
-  const result = await editModelDescription(fixture.buffer, 'tflite', 'New description');
+  const fixture = withTfliteDescriptionField(new Uint8Array(await structured('add.tflite')));
+  const before = inspectTflite(fixture);
+  const result = await editModelDescription(fixture, 'tflite', 'New description');
   const parsed = inspectTflite(Uint8Array.from(result).buffer);
   assert.equal(
     parsed.metadata.find(({ id }) => id === 'model-description')?.details,

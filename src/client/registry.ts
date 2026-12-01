@@ -19,6 +19,11 @@ export function resolveViewer(format: ViewerProps['artifact']['format']) {
 }
 registerViewer({ id: 'fallback', matches: () => true, load: () => import('./viewers/TextViewer') });
 registerViewer({
+  id: 'binary',
+  matches: (format) => format.kind === 'unknown',
+  load: () => import('./viewers/BinaryViewer'),
+});
+registerViewer({
   id: 'media',
   matches: (f) => ['image', 'audio', 'video'].includes(f.kind),
   load: () => import('./viewers/MediaViewer'),

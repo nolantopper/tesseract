@@ -44,6 +44,7 @@ export interface MapFeature {
   label: string;
   canRename?: boolean;
   details: string;
+  attributes: [string, string | number | boolean | null][];
   points: MapPoint[];
   lines: MapPoint[][];
   polygons: MapPoint[][][];

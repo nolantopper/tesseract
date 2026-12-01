@@ -92,7 +92,11 @@ export class SharedViews {
   queue(identity: ViewIdentity, action: ViewAction): ViewCommand {
     const view = this.get(identity);
     if (view.command) throw new Error('A change is still pending. Read the preview status first.');
-    validateViewAction(view.snapshot.context, action);
+    validateViewAction(view.snapshot.context, action, view.snapshot.container);
+    if (action.kind === 'container_view' && action.filter === undefined)
+      throw new Error(
+        'Use tesseract_change_view in the open tab to navigate to another file or folder.',
+      );
     const measurementFaces =
       action.kind === 'measure_faces' ? selectedFacePair(view.snapshot.selected?.parts) : undefined;
     if (!['capture', 'mcap_sample', 'measure_faces'].includes(action.kind)) {

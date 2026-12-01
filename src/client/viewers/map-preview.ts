@@ -172,15 +172,17 @@ export function normalizeMap(document: unknown): MapPreview {
       typeof name === 'string' || typeof name === 'number' ? String(name) : `Feature ${index + 1}`
     ).slice(0, 200);
     // Share properties as inert text, without retaining style URLs or an entire geometry.
-    const propertySummary = Object.entries(properties)
+    const propertySummary: MapFeature['attributes'] = Object.entries(properties)
       .slice(0, 24)
       .map(([key, value]) => [
         key.slice(0, 120),
         typeof value === 'string'
           ? value.slice(0, 300)
-          : value == null || typeof value !== 'object'
+          : typeof value === 'number' || typeof value === 'boolean'
             ? value
-            : '…',
+            : value == null
+              ? null
+              : '…',
       ]);
     const details = JSON.stringify({
       featureId: source.id,
@@ -191,6 +193,7 @@ export function normalizeMap(document: unknown): MapPreview {
       id: `feature-${index}`,
       label,
       details,
+      attributes: propertySummary,
       points: [],
       lines: [],
       polygons: [],

@@ -27,6 +27,8 @@ interface Props {
   origin: bigint;
   timestamp: bigint;
   playing: boolean;
+  loop?: boolean;
+  seekRevision?: number;
   transport?: boolean;
   initialField?: string;
   sharedItemId?: string;
@@ -40,9 +42,13 @@ export function useMcapPlaybackClock({
   playing,
   timestamp,
   end,
+  loopStart,
+  seekRevision,
   onTime,
   onPlayingChange,
-}: Pick<Props, 'playing' | 'timestamp' | 'end' | 'onTime' | 'onPlayingChange'>) {
+}: Pick<Props, 'playing' | 'timestamp' | 'end' | 'onTime' | 'onPlayingChange' | 'seekRevision'> & {
+  loopStart?: bigint;
+}) {
   const timeRef = useRef(timestamp);
   timeRef.current = timestamp;
   useEffect(() => {
@@ -51,19 +57,40 @@ export function useMcapPlaybackClock({
     const startedAt = performance.now();
     const timer = window.setInterval(() => {
       const next = time + BigInt(Math.round((performance.now() - startedAt) * 1e6));
-      onTime(next < end ? next : end);
-      if (next >= end) onPlayingChange(false);
+      if (next < end) onTime(next);
+      else if (loopStart !== undefined && loopStart < end)
+        onTime(loopStart + ((next - end) % (end - loopStart)));
+      else {
+        onTime(end);
+        onPlayingChange(false);
+      }
     }, 33);
     return () => window.clearInterval(timer);
-  }, [end, onTime, onPlayingChange, playing]);
+  }, [end, loopStart, seekRevision, onTime, onPlayingChange, playing]);
 }
 
 export default function McapPlot({ artifact, topic, start, end, initialField, ...props }: Props) {
   const [series, setSeries] = useState<McapPlotSeries[]>();
   const [error, setError] = useState('');
   const [field, setField] = useState(initialField ?? '');
-  const { playing, timestamp, onTime, onPlayingChange, transport = true } = props;
-  useMcapPlaybackClock({ playing: playing && transport, timestamp, end, onTime, onPlayingChange });
+  const {
+    playing,
+    timestamp,
+    onTime,
+    onPlayingChange,
+    transport = true,
+    loop,
+    seekRevision,
+  } = props;
+  useMcapPlaybackClock({
+    playing: playing && transport,
+    timestamp,
+    end,
+    loopStart: loop ? start : undefined,
+    seekRevision,
+    onTime,
+    onPlayingChange,
+  });
   useEffect(() => {
     const controller = new AbortController();
     setSeries(undefined);

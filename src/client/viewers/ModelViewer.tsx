@@ -1,9 +1,14 @@
 import { measurementUnit, measureInWorker } from './measure-faces';
-import type { FaceMeasurement, ModelAxesPlacement, ModelCameraAction } from '../../shared/view';
+import type {
+  FaceMeasurement,
+  ModelAxesPlacement,
+  ModelViewAction,
+  ModelViewPreset,
+} from '../../shared/view';
 import { createModelAxes } from './model-axes';
 import { partBounds } from './model-bounds';
 import { scrollModelCamera, surfaceScrollScale } from './model-scroll';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -13,7 +18,15 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { cadSurfaces, disposeModel } from './model-parts';
 import { loadModelPreview } from './model-preview';
 import type { ViewerProps } from '../../shared/types';
-import { maxModelParts, selectionKey, type SelectedPart } from '../../shared/view';
+import {
+  maxModelParts,
+  modelViewAction,
+  modelViewPresets,
+  selectionKey,
+  type SelectedPart,
+} from '../../shared/view';
+import { Icon } from '../Icon';
+import Select from '../Select';
 import {
   readBytes,
   canDownloadArtifact,
@@ -30,6 +43,7 @@ import {
   faceNormal,
   faceOverlay,
   findFace,
+  sameFace,
   worldFaceVertices,
   type FacePatch,
 } from './model-faces';
@@ -41,16 +55,51 @@ type PaintablePart = Omit<GlbPaint, 'color'> & {
 type Drawable = T.Mesh | T.Points | T.LineSegments;
 type Target = { object: Drawable; face?: FacePatch };
 type Highlight = { target: Target; group: T.Group; update: () => void; dispose: () => void };
-const modelViews: Record<string, [number, number, number]> = {
-  '0': [1, 1, 1],
-  '1': [0, 0, 1],
-  '2': [1, 0, 0],
-  '3': [0, 0, -1],
-  '4': [-1, 0, 0],
-  '5': [0, 1, 0],
-  '6': [0, -1, 0],
+type PartReference = { name: string; stableId?: string };
+type ModelViewState = {
+  position: T.Vector3;
+  orbitTarget: T.Vector3;
+  near: number;
+  far: number;
+  axes: ModelAxesPlacement;
+  isolatedPart?: PartReference;
+  parts: (PartReference & { target: Target; localPoint: T.Vector3 })[];
+  partCount: number;
 };
-export default function ModelViewer({
+const modelViewDirections: Record<ModelViewPreset, T.Vector3> = {
+  perspective: new T.Vector3(1, 1, 1).normalize(),
+  front: new T.Vector3(0, 0, 1),
+  right: new T.Vector3(1, 0, 0),
+  back: new T.Vector3(0, 0, -1),
+  left: new T.Vector3(-1, 0, 0),
+  top: new T.Vector3(0, 1, 0),
+  bottom: new T.Vector3(0, -1, 0),
+};
+export default function ModelViewer(props: ViewerProps) {
+  const [presented, setPresented] = useState<ViewerProps>();
+  const currentView = useRef<() => ModelViewState>(undefined);
+  const previous = presented?.artifact !== props.artifact ? presented : undefined;
+  return (
+    <div className="model-preview">
+      {(previous ? [previous, props] : [props]).map((scene) => (
+        <div
+          className="model-preview-layer"
+          key={`${scene.artifact.id}-${scene.artifact.revision}`}
+          data-preparing={previous && scene === props ? true : undefined}
+          inert={scene === previous}
+        >
+          <ModelScene
+            {...scene}
+            currentView={currentView}
+            onReady={scene === props ? () => setPresented(props) : undefined}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ModelScene({
   artifact,
   onSelect,
   onDeselect,
@@ -64,7 +113,12 @@ export default function ModelViewer({
   resolvePartRef,
   clearSelectionRef,
   readAsset,
-}: ViewerProps) {
+  currentView,
+  onReady,
+}: ViewerProps & {
+  currentView: RefObject<(() => ModelViewState) | undefined>;
+  onReady?: () => void;
+}) {
   const mount = useRef<HTMLDivElement>(null);
   const announcement = useRef<HTMLDivElement>(null);
   const paint = useRef<
@@ -83,17 +137,41 @@ export default function ModelViewer({
   >(undefined);
   const pointAtPart = useRef<((id?: string) => string) | undefined>(undefined);
   const setAxes = useRef<((placement: ModelAxesPlacement) => string) | undefined>(undefined);
-  const changeCamera = useRef<((action: ModelCameraAction) => string) | undefined>(undefined);
+  const changeModelView = useRef<((action: ModelViewAction) => string) | undefined>(undefined);
   const changePose = useRef<((jointId?: string, value?: number) => string) | undefined>(undefined);
   const updateChatHighlight = useRef<((ids?: readonly string[]) => void) | undefined>(undefined);
   const handledCommand = useRef<string | undefined>(undefined);
-  const callbacks = useRef({ onSelect, onDeselect, onShareSelection, onSaveCopy, onContext });
+  const callbacks = useRef({
+    onSelect,
+    onDeselect,
+    onShareSelection,
+    onSaveCopy,
+    onContext,
+    onReady,
+  });
+  const captureModel = useRef<NonNullable<ViewerProps['captureRef']>['current']>(null);
+  const resolveModelPart = useRef<NonNullable<ViewerProps['resolvePartRef']>['current']>(null);
+  const clearModelSelection = useRef<(() => void) | undefined>(undefined);
+  const publishModel = useRef<(() => void) | undefined>(undefined);
   const [error, setError] = useState('');
   const [emptyScene, setEmptyScene] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [viewPreset, setViewPreset] = useState<ModelViewPreset>();
+  const [isolated, setIsolated] = useState(false);
   useLayoutEffect(() => {
-    callbacks.current = { onSelect, onDeselect, onShareSelection, onSaveCopy, onContext };
-  }, [onContext, onSelect, onDeselect, onShareSelection, onSaveCopy]);
+    callbacks.current = { onSelect, onDeselect, onShareSelection, onSaveCopy, onContext, onReady };
+  }, [onContext, onSelect, onDeselect, onShareSelection, onSaveCopy, onReady]);
+  useLayoutEffect(() => {
+    if (captureRef) captureRef.current = (ids) => captureModel.current?.(ids);
+    if (resolvePartRef) resolvePartRef.current = (part) => resolveModelPart.current?.(part) ?? part;
+    if (clearSelectionRef) clearSelectionRef.current = () => clearModelSelection.current?.();
+    publishModel.current?.();
+    return () => {
+      if (captureRef) captureRef.current = null;
+      if (resolvePartRef) resolvePartRef.current = null;
+      if (clearSelectionRef) clearSelectionRef.current = null;
+    };
+  }, [captureRef, resolvePartRef, clearSelectionRef]);
   useEffect(() => {
     const host = mount.current!;
     const abort = new AbortController();
@@ -136,6 +214,8 @@ export default function ModelViewer({
     let radius = 1;
     let lookOrigin: T.Vector3 | undefined;
     const lookOffset = new T.Vector3();
+    const cameraDirection = new T.Vector3();
+    let currentPreset: ModelViewPreset | undefined;
     orbit.addEventListener('change', () => {
       if (lookOrigin) {
         // Keep the rotation from OrbitControls and cancel the camera's translation.
@@ -144,15 +224,28 @@ export default function ModelViewer({
         camera.position.copy(lookOrigin);
         camera.updateMatrixWorld();
       }
+      cameraDirection.copy(camera.position).sub(orbit.target).normalize();
+      const preset = modelViewPresets.find(
+        (direction) => modelViewDirections[direction].dot(cameraDirection) > 1 - 1e-8,
+      );
+      if (currentPreset !== preset) {
+        currentPreset = preset;
+        setViewPreset(preset);
+      }
       render();
     });
     const meshes: Drawable[] = [];
     const surfaces: T.Mesh[] = [];
     const gltfObjects = new Map<T.Object3D, { node: number; primitive?: number }>();
-    function isVisible(object: T.Object3D) {
+    const authoredLayers = new Map<Drawable, number>();
+    let isolatedObject: Drawable | undefined;
+    function isAuthoredVisible(object: T.Object3D) {
       for (let current: T.Object3D | null = object; current; current = current.parent)
         if (!current.visible) return false;
       return true;
+    }
+    function isVisible(object: T.Object3D) {
+      return (!isolatedObject || object === isolatedObject) && isAuthoredVisible(object);
     }
     const unitBox = new T.BoxGeometry(1, 1, 1);
     const edges = new T.EdgesGeometry(unitBox);
@@ -209,14 +302,18 @@ export default function ModelViewer({
         if (target) contextHighlights.set(id, highlightTarget(target, true));
       }
       for (const [id, { highlight }] of selected) {
-        highlight.group.visible = !followed.has(id) && pointed?.id !== id;
+        highlight.group.visible =
+          isVisible(highlight.target.object) && !followed.has(id) && pointed?.id !== id;
         highlight.update();
       }
       for (const [id, highlight] of contextHighlights) {
-        highlight.group.visible = pointed?.id !== id;
+        highlight.group.visible = isVisible(highlight.target.object) && pointed?.id !== id;
         highlight.update();
       }
-      pointed?.highlight.update();
+      if (pointed) {
+        pointed.highlight.group.visible = isVisible(pointed.highlight.target.object);
+        pointed.highlight.update();
+      }
       const shared = [...contextHighlights.keys()];
       if (shared.length) renderer.domElement.dataset.chatParts = shared.join(' ');
       else renderer.domElement.removeAttribute('data-chat-parts');
@@ -280,6 +377,12 @@ export default function ModelViewer({
       camera.updateProjectionMatrix();
       placeCamera(target, distance * 1.2);
     }
+    function setViewAngle(preset: ModelViewPreset) {
+      lookOrigin = undefined;
+      const distance = camera.position.distanceTo(orbit.target);
+      camera.position.copy(modelViewDirections[preset]).multiplyScalar(distance).add(orbit.target);
+      if (!orbit.update()) render();
+    }
     function removePart(id: string, highlight: Highlight) {
       highlight.dispose();
       selected.delete(id);
@@ -307,12 +410,11 @@ export default function ModelViewer({
         parts,
       });
     }
-    if (clearSelectionRef)
-      clearSelectionRef.current = () => {
-        lastTap = undefined;
-        clearSelection();
-        publishSelection();
-      };
+    clearModelSelection.current = () => {
+      lastTap = undefined;
+      clearSelection();
+      publishSelection();
+    };
     function partName(object: T.Object3D) {
       const name: unknown = object.userData.name;
       return (
@@ -320,6 +422,101 @@ export default function ModelViewer({
         object.parent?.name ||
         artifact.name
       ).slice(0, 200);
+    }
+    function stablePartId(object: Drawable) {
+      const { usdPrimPath, rhinoObjectId } = object.userData;
+      if (typeof usdPrimPath === 'string') return `usd:${usdPrimPath}`;
+      if (typeof rhinoObjectId === 'string') return `rhino:${rhinoObjectId}`;
+      const gltf = gltfObjects.get(object);
+      if (gltf) return `gltf:${gltf.node}:${gltf.primitive ?? ''}`;
+    }
+    function matchingPart(part: PartReference, previousCount: number) {
+      if (part.stableId && !part.stableId.startsWith('gltf:')) {
+        const matches = meshes.filter((object) => stablePartId(object) === part.stableId);
+        return matches.length === 1 ? matches[0] : undefined;
+      }
+      const names = meshes.filter((object) => partName(object) === part.name);
+      const named = names.length === 1 ? names[0] : undefined;
+      if (!part.stableId) return named;
+      const matches = meshes.filter((object) => stablePartId(object) === part.stableId);
+      const exact = matches.length === 1 ? matches[0] : undefined;
+      // A glTF rewrite can shift node indices. Prefer the unique name if the index now differs.
+      if (exact && partName(exact) === part.name) return exact;
+      return named ?? (previousCount === meshes.length ? exact : undefined);
+    }
+    function setIsolatedPart(object?: Drawable) {
+      if (isolatedObject === object) return;
+      isolatedObject = object;
+      setIsolated(Boolean(object));
+      for (const [mesh, layers] of authoredLayers) {
+        // Layer masks let an isolated child render without its drawable parent.
+        mesh.layers.mask = !object || mesh === object ? layers : 0;
+      }
+    }
+    function readModelView(): ModelViewState {
+      return {
+        position: camera.position.clone(),
+        orbitTarget: orbit.target.clone(),
+        near: camera.near,
+        far: camera.far,
+        axes: axesPlacement,
+        isolatedPart: isolatedObject && {
+          name: partName(isolatedObject),
+          stableId: stablePartId(isolatedObject),
+        },
+        partCount: meshes.length,
+        parts: Array.from(selected.values(), ({ target, part }) => ({
+          target,
+          name: part.objectName,
+          stableId: stablePartId(target.object),
+          localPoint: target.object.worldToLocal(new T.Vector3(...resolvePart(part).coordinates)),
+        })),
+      };
+    }
+    function restoreModelView(previous: ModelViewState) {
+      camera.position.copy(previous.position);
+      orbit.target.copy(previous.orbitTarget);
+      camera.near = previous.near;
+      camera.far = Math.max(camera.far, previous.far);
+      camera.updateProjectionMatrix();
+      axesPlacement = previous.axes;
+      orbit.update();
+
+      for (const part of previous.parts) {
+        const object = matchingPart(part, previous.partCount);
+        if (!object || !isVisible(object)) continue;
+
+        const originalFace = part.target.face;
+        let face: FacePatch | undefined;
+        if (originalFace && object instanceof T.Mesh && part.target.object instanceof T.Mesh) {
+          const candidate = findFace(object, originalFace.index, originalFace.kind);
+          if (
+            candidate?.kind === originalFace.kind &&
+            sameFace(part.target.object, originalFace, object, candidate)
+          )
+            face = candidate;
+        }
+        const id = selectionKey({ objectId: object.userData.viewerId, face });
+        if (!selected.has(id))
+          addSelection(id, { object, face }, object.localToWorld(part.localPoint));
+      }
+      const isolated =
+        previous.isolatedPart && matchingPart(previous.isolatedPart, previous.partCount);
+      if (isolated && isAuthoredVisible(isolated)) {
+        setIsolatedPart(isolated);
+        if (!selected.size) drawHighlights();
+      }
+    }
+    function showModel() {
+      currentView.current = readModelView;
+      const publish = () => {
+        if (selected.size) publishSelection();
+        else publishContext();
+      };
+      publishModel.current = publish;
+      publish();
+      setLoading(false);
+      callbacks.current.onReady?.();
     }
     function targetById(id: string): Target | undefined {
       const local = selected.get(id)?.target;
@@ -349,7 +546,7 @@ export default function ModelViewer({
         .toArray();
       return { ...part, coordinates, face: { ...part.face, normal } };
     }
-    if (resolvePartRef) resolvePartRef.current = resolvePart;
+    resolveModelPart.current = resolvePart;
     measureFaces.current = async (ids, signal) => {
       const resolve = (id: string) => {
         const target = targetById(id);
@@ -474,31 +671,31 @@ export default function ModelViewer({
       }
       if (!additive) clearSelection();
       if (existing) removePart(id, existing.highlight);
-      else if (selected.size < maxModelParts) {
-        const highlight = highlightTarget(target, false);
-        const localNormal =
-          face && object instanceof T.Mesh ? faceNormal(object, face).toArray() : undefined;
-        selected.set(id, {
-          target,
-          highlight,
-          part: {
-            objectId: object.userData.viewerId,
-            objectName: partName(object),
-            coordinates: point.toArray(),
-            localCoordinates:
-              face || pose ? object.worldToLocal(point.clone()).toArray() : undefined,
-            face: face &&
-              localNormal && {
-                kind: face.kind,
-                index: face.index,
-                triangleCount: face.triangles.length,
-                normal: localNormal,
-                localNormal,
-              },
-          },
-        });
-      }
+      else if (selected.size < maxModelParts) addSelection(id, target, point);
       publishSelection();
+    }
+    function addSelection(id: string, target: Target, point: T.Vector3) {
+      const { object, face } = target;
+      const localNormal =
+        face && object instanceof T.Mesh ? faceNormal(object, face).toArray() : undefined;
+      selected.set(id, {
+        target,
+        highlight: highlightTarget(target, false),
+        part: {
+          objectId: object.userData.viewerId,
+          objectName: partName(object),
+          coordinates: point.toArray(),
+          localCoordinates: face || pose ? object.worldToLocal(point.clone()).toArray() : undefined,
+          face: face &&
+            localNormal && {
+              kind: face.kind,
+              index: face.index,
+              triangleCount: face.triangles.length,
+              normal: localNormal,
+              localNormal,
+            },
+        },
+      });
     }
     const down = new T.Vector2();
     const canvas = renderer.domElement;
@@ -704,6 +901,7 @@ export default function ModelViewer({
           return target ? [target.object] : [];
         }),
       );
+      if (isolatedObject) visible.add(isolatedObject);
       for (const {
         target: { object },
       } of selected.values()) {
@@ -717,7 +915,9 @@ export default function ModelViewer({
       callbacks.current.onContext?.({
         kind: 'model',
         axes: axesPlacement,
-        ...(pointed && { highlightedPart: pointed.id }),
+        ...(pointed &&
+          isVisible(pointed.highlight.target.object) && { highlightedPart: pointed.id }),
+        ...(isolatedObject && { isolatedPart: isolatedObject.userData.viewerId }),
         joints: pose?.read(),
         ...(rotateModel.current && { canRotate: true }),
         ...(meshBounds &&
@@ -726,11 +926,13 @@ export default function ModelViewer({
           const id: string = object.userData.viewerId;
           const part = paintable.get(id);
           const gltfObject = gltfObjects.get(object);
+          const authoredVisible = isAuthoredVisible(object);
           const editableSurfaces = editStep ? Reflect.get(object.userData, cadSurfaces)?.length : 0;
           return {
             id,
             name: partName(object),
-            ...(gltfObject && { ...gltfObject, visible: isVisible(object) }),
+            ...gltfObject,
+            ...((gltfObject || !authoredVisible) && { visible: authoredVisible }),
             ...(editableSurfaces && { editableSurfaces }),
             ...(object.userData.usdPrimPath && { usdPrimPath: object.userData.usdPrimPath }),
             ...(object.userData.rhinoObjectId && { rhinoObjectId: object.userData.rhinoObjectId }),
@@ -789,6 +991,7 @@ export default function ModelViewer({
           vertices += child.geometry.getAttribute('position')?.count ?? 0;
           child.userData.viewerId = `object-${meshes.length}`;
           meshes.push(child);
+          authoredLayers.set(child, child.layers.mask);
           if (child instanceof T.Mesh) {
             surfaces.push(child);
             for (const m of Array.isArray(child.material) ? child.material : [child.material])
@@ -879,9 +1082,9 @@ export default function ModelViewer({
           ? 'Showing model axes in the top-right corner.'
           : 'Showing model axes at the origin.';
       };
-      changeCamera.current = (action) => {
+      changeModelView.current = (action) => {
         if (activePointer !== undefined)
-          throw new Error('Finish the drag before moving the camera.');
+          throw new Error('Finish the drag before changing the view.');
         switch (action.kind) {
           case 'fit_model':
             fit();
@@ -916,44 +1119,84 @@ export default function ModelViewer({
             fit(sphere.center, Math.max(sphere.radius, 0.001));
             return `Focused on ${partName(object)}.`;
           }
+          case 'set_model_view':
+            setViewAngle(action.view);
+            return `Showing ${action.view} view.`;
+          case 'orbit_model': {
+            const offset = camera.position.clone().sub(orbit.target);
+            const spherical = new T.Spherical().setFromVector3(offset);
+            spherical.theta += T.MathUtils.degToRad(action.azimuth ?? 0);
+            spherical.phi -= T.MathUtils.degToRad(action.elevation ?? 0);
+            camera.position.setFromSpherical(spherical.makeSafe()).add(orbit.target);
+            if (!orbit.update()) render();
+            return 'Orbited the model.';
+          }
+          case 'pan_model': {
+            const viewHeight =
+              2 *
+              camera.position.distanceTo(orbit.target) *
+              Math.tan(T.MathUtils.degToRad(camera.fov / 2));
+            const offset = new T.Vector3(
+              action.x * viewHeight * camera.aspect,
+              action.y * viewHeight,
+              0,
+            ).applyQuaternion(camera.quaternion);
+            camera.position.add(offset);
+            orbit.target.add(offset);
+            if (!orbit.update()) render();
+            return 'Panned the view.';
+          }
+          case 'isolate_model_part': {
+            const object = targetById(action.objectId)?.object;
+            if (!object || !isAuthoredVisible(object))
+              throw new Error('That part is unavailable in this preview.');
+            setIsolatedPart(object);
+            drawHighlights();
+            publishContext();
+            return `Isolated ${partName(object)}.`;
+          }
+          case 'show_model_parts':
+            setIsolatedPart();
+            drawHighlights();
+            publishContext();
+            return 'Showing all parts.';
         }
       };
       fit();
-      publishContext();
-      if (captureRef) {
-        captureRef.current = (objectIds = [...selected.keys()]) => {
-          const original = renderer.domElement;
-          if (renderer.getContext().isContextLost()) return;
-          const highlights = objectIds
-            .filter((id) => id !== pointed?.id)
-            .flatMap((id) => {
-              const target = targetById(id);
-              return target ? [highlightTarget(target, true)] : [];
-            });
-          for (const { highlight } of selected.values()) highlight.group.visible = false;
-          for (const highlight of contextHighlights.values()) highlight.group.visible = false;
-          try {
-            render();
-            const canvas = document.createElement('canvas');
-            const scale = Math.min(1, 480 / Math.max(original.width, original.height));
-            canvas.width = Math.max(1, Math.round(original.width * scale));
-            canvas.height = Math.max(1, Math.round(original.height * scale));
-            const context = canvas.getContext('2d');
-            if (!context) return;
-            context.fillStyle = getComputedStyle(document.documentElement).backgroundColor;
-            context.fillRect(0, 0, canvas.width, canvas.height);
-            context.drawImage(original, 0, 0, canvas.width, canvas.height);
-            const overlay = axes.canvas();
-            if (overlay) context.drawImage(overlay, 0, 0, canvas.width, canvas.height);
-            const image = canvas.toDataURL('image/jpeg', 0.78);
-            if (image.length < 200 * 1024) return image;
-          } finally {
-            for (const highlight of highlights) highlight.dispose();
-            for (const highlight of contextHighlights.values()) highlight.group.visible = true;
-            drawHighlights();
-          }
-        };
-      }
+      const previous = currentView.current?.();
+      if (previous) restoreModelView(previous);
+      captureModel.current = (objectIds = [...selected.keys()]) => {
+        const original = renderer.domElement;
+        if (renderer.getContext().isContextLost()) return;
+        const highlights = objectIds
+          .filter((id) => id !== pointed?.id)
+          .flatMap((id) => {
+            const target = targetById(id);
+            return target && isVisible(target.object) ? [highlightTarget(target, true)] : [];
+          });
+        for (const { highlight } of selected.values()) highlight.group.visible = false;
+        for (const highlight of contextHighlights.values()) highlight.group.visible = false;
+        try {
+          render();
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 480 / Math.max(original.width, original.height));
+          canvas.width = Math.max(1, Math.round(original.width * scale));
+          canvas.height = Math.max(1, Math.round(original.height * scale));
+          const context = canvas.getContext('2d');
+          if (!context) return;
+          context.fillStyle = getComputedStyle(document.documentElement).backgroundColor;
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.drawImage(original, 0, 0, canvas.width, canvas.height);
+          const overlay = axes.canvas();
+          if (overlay) context.drawImage(overlay, 0, 0, canvas.width, canvas.height);
+          const image = canvas.toDataURL('image/jpeg', 0.78);
+          if (image.length < 200 * 1024) return image;
+        } finally {
+          for (const highlight of highlights) highlight.dispose();
+          for (const highlight of contextHighlights.values()) highlight.group.visible = true;
+          drawHighlights();
+        }
+      };
       if (source) {
         const model = source;
         const encodeEdits = (changes: Map<string, string>) => {
@@ -1000,7 +1243,7 @@ export default function ModelViewer({
           return `Changed ${partName(mesh)} to ${next} · preview`;
         };
       }
-      setLoading(false);
+      showModel();
     };
     function applyPose(id?: string, value?: number) {
       if (!pose) return;
@@ -1021,9 +1264,10 @@ export default function ModelViewer({
       .then((model) => {
         if ('empty' in model) {
           if (!abort.signal.aborted) {
-            publishContext();
             setEmptyScene(true);
-            setLoading(false);
+            const previous = currentView.current?.();
+            if (previous) restoreModelView(previous);
+            showModel();
           }
           return;
         }
@@ -1039,18 +1283,10 @@ export default function ModelViewer({
       .catch(fail);
     const key = (e: KeyboardEvent) => {
       if (!e.altKey && !e.metaKey && !e.ctrlKey && e.key !== 'Shift') clearPointerFocus();
-      if (
-        !gesture &&
-        meshes.length &&
-        !e.altKey &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        Object.hasOwn(modelViews, e.key)
-      ) {
+      const preset = /^[0-6]$/.test(e.key) ? modelViewPresets[Number(e.key)] : undefined;
+      if (!gesture && meshes.length && !e.altKey && !e.metaKey && !e.ctrlKey && preset) {
         e.preventDefault();
-        const distance = camera.position.distanceTo(orbit.target);
-        camera.position.fromArray(modelViews[e.key]).setLength(distance).add(orbit.target);
-        if (!orbit.update()) render();
+        setViewAngle(preset);
         return;
       }
       if (e.key === 'Home') {
@@ -1119,9 +1355,11 @@ export default function ModelViewer({
       changePose.current = undefined;
       updateChatHighlight.current = undefined;
       if (colors.size) callbacks.current.onSaveCopy?.();
-      if (captureRef) captureRef.current = null;
-      if (resolvePartRef) resolvePartRef.current = null;
-      if (clearSelectionRef) clearSelectionRef.current = null;
+      if (currentView.current === readModelView) currentView.current = undefined;
+      captureModel.current = null;
+      resolveModelPart.current = null;
+      clearModelSelection.current = undefined;
+      publishModel.current = undefined;
       callbacks.current.onContext?.(null);
       for (const id of colors.keys()) {
         const { mesh, material } = paintable.get(id)!;
@@ -1133,7 +1371,7 @@ export default function ModelViewer({
       pointed?.highlight.dispose();
       pointAtPart.current = undefined;
       setAxes.current = undefined;
-      changeCamera.current = undefined;
+      changeModelView.current = undefined;
       axes.clear();
       measureFaces.current = undefined;
       contextFill.dispose();
@@ -1153,7 +1391,7 @@ export default function ModelViewer({
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [artifact, captureRef, clearSelectionRef, readAsset, resolvePartRef]);
+  }, [artifact, currentView, readAsset]);
   useEffect(() => {
     updateChatHighlight.current?.(chatPartIds);
   }, [artifact, chatPartIds]);
@@ -1181,15 +1419,7 @@ export default function ModelViewer({
           message = pointAtPart.current();
         else if (action.kind === 'set_model_axes' && setAxes.current)
           message = setAxes.current(action.placement);
-        else if (
-          (action.kind === 'fit_model' ||
-            action.kind === 'zoom_model' ||
-            action.kind === 'focus_model_part') &&
-          changeCamera.current
-        ) {
-          command.signal?.throwIfAborted();
-          message = changeCamera.current(action);
-        } else if (action.kind === 'set_joint' && changePose.current)
+        else if (action.kind === 'set_joint' && changePose.current)
           message = changePose.current(action.jointId, action.value);
         else if (action.kind === 'set_color' && paint.current)
           message = await paint.current(
@@ -1207,15 +1437,91 @@ export default function ModelViewer({
           );
         else if (command.save && action.kind === 'rotate_model' && rotateModel.current)
           message = await rotateModel.current(action.axis, command.signal);
-        else throw new Error('This model does not support that action.');
+        else {
+          const view = modelViewAction.safeParse(action);
+          if (!view.success || !changeModelView.current)
+            throw new Error('This model does not support that action.');
+          command.signal?.throwIfAborted();
+          message = changeModelView.current(view.data);
+        }
         onCommandResult?.(id, message);
       } catch (e) {
         onCommandResult?.(id, e instanceof Error ? e.message : 'Could not change the model.', true);
       }
     })();
   }, [command, loading, onCommandResult]);
+  function updateView(action: ModelViewAction) {
+    if (!announcement.current || !changeModelView.current) return;
+    try {
+      announcement.current.textContent = changeModelView.current(action);
+    } catch (error) {
+      announcement.current.textContent = (error as Error).message;
+    }
+  }
+  const viewUnavailable = loading || Boolean(error) || emptyScene;
   return (
     <div className="model-view" aria-busy={loading}>
+      <div className="model-view-controls" role="group" aria-label="3D view controls">
+        <Select
+          aria-label="View"
+          value={viewPreset ?? ''}
+          disabled={viewUnavailable}
+          onChange={(event) =>
+            updateView({
+              kind: 'set_model_view',
+              view: event.currentTarget.value as ModelViewPreset,
+            })
+          }
+        >
+          <option value="" disabled>
+            View
+          </option>
+          {modelViewPresets.map((preset) => (
+            <option key={preset} value={preset}>
+              {preset[0].toUpperCase() + preset.slice(1)}
+            </option>
+          ))}
+        </Select>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Zoom out"
+          title="Zoom out"
+          disabled={viewUnavailable}
+          onClick={() => updateView({ kind: 'zoom_model', direction: 'out' })}
+        >
+          <Icon name="minus" />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Zoom in"
+          title="Zoom in"
+          disabled={viewUnavailable}
+          onClick={() => updateView({ kind: 'zoom_model', direction: 'in' })}
+        >
+          <Icon name="plus" />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Fit model"
+          title="Fit model"
+          disabled={viewUnavailable}
+          onClick={() => updateView({ kind: 'fit_model' })}
+        >
+          <Icon name="fit" />
+        </button>
+        {isolated && (
+          <button
+            type="button"
+            aria-label="Show all parts"
+            onClick={() => updateView({ kind: 'show_model_parts' })}
+          >
+            Show all
+          </button>
+        )}
+      </div>
       <div className="model-canvas" ref={mount} hidden={!!error || emptyScene} />
       <div className="model-announcement" ref={announcement} role="status" />
       {loading && (

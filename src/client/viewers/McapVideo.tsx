@@ -15,6 +15,7 @@ interface Props extends Pick<ViewerProps, 'artifact' | 'captureRef'> {
   range?: { startNs: string; endNs: string };
   seekRevision: number;
   playing: boolean;
+  loop?: boolean;
   readTimeRef?: RefObject<(() => bigint | undefined) | null>;
   onTime: (time: bigint) => void;
   onPlayingChange: (playing: boolean) => void;
@@ -30,6 +31,7 @@ export default function McapVideo({
   range,
   seekRevision,
   playing,
+  loop,
   readTimeRef,
   onTime,
   onPlayingChange,
@@ -171,7 +173,6 @@ export default function McapVideo({
   useEffect(() => {
     const media = video.current;
     if (synchronized || !clip || !media || !media.readyState) return;
-    media.pause();
     media.currentTime = Math.max(0, clipSeconds(clip, BigInt(timeRef.current)));
   }, [clip, seekRevision, synchronized]);
 
@@ -283,6 +284,7 @@ export default function McapVideo({
         <video
           ref={video}
           controls={canPlay && !synchronized}
+          loop={loop && !synchronized}
           controlsList="nodownload"
           playsInline
           aria-label="Recorded camera video"

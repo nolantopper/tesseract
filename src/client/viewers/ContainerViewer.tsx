@@ -1,17 +1,22 @@
 import {
   Suspense,
+  useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
 } from 'react';
-import type { Artifact, ViewerProps } from '../../shared/types';
+import type { Artifact, AssetReader, ViewerProps } from '../../shared/types';
+import type { ViewerContext } from '../../shared/view';
 import { indexZip, readZipEntry, type ZipEntry } from '../../shared/zip';
 import { editZipMember } from '../../shared/zip-member-edit';
 import { packageAssetPaths, resolveAssetPath } from '../../shared/asset-path';
 import {
+  canDownloadArtifact,
+  downloadArtifact,
   embeddedParserWorker,
   openLocalFile,
   openPath,
@@ -30,7 +35,13 @@ type ArchiveRequest =
   { data: ArrayBuffer; kind: string; name: string } | { data: ArrayBuffer; zipEntry: ZipEntry };
 type ArchiveResponse = { error?: string; entries?: Record<string, Uint8Array>; data?: ArrayBuffer };
 type Row = { path: string; directory: boolean; name?: string; source?: string };
-type SelectedEntry = { path: string; artifact: Artifact; source: string; viewKey: string };
+type SelectedEntry = {
+  path: string;
+  artifact: Artifact;
+  source: string;
+  viewKey: string;
+  readAsset: AssetReader;
+};
 
 async function runArchiveWorker(request: ArchiveRequest, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -85,6 +96,7 @@ function archiveRows(paths: Row[], folder: string, query: string) {
 export default function ContainerViewer({
   artifact,
   onContext,
+  onContainerContext,
   onPreview,
   breadcrumbs = [],
   readAsset: _parentReadAsset,
@@ -94,6 +106,30 @@ export default function ContainerViewer({
   const [zip, setZip] = useState<ZipIndex>();
   const [packedEntries, setPackedEntries] = useState<Record<string, Uint8Array>>();
   const [selected, setSelected] = useState<SelectedEntry>();
+  const textContext = useRef<{
+    file: Artifact;
+    navigation?: Extract<ViewerContext, { kind: 'text' }>;
+    excerpt?: string;
+  }>(undefined);
+  const childContext = useCallback(
+    (context: ViewerContext | null) => {
+      if (context?.kind !== 'text' || selected?.artifact.format.id !== 'text') {
+        onContext?.(context);
+        return;
+      }
+      const file = selected.artifact;
+      const excerpt = textContext.current?.file === file ? textContext.current.excerpt : undefined;
+      textContext.current = { file, navigation: context, excerpt };
+      onContext?.({
+        kind: 'container',
+        entry: selected.path,
+        entryFormat: file.format.id,
+        textPreview: excerpt,
+        textView: context,
+      });
+    },
+    [selected, onContext],
+  );
   const [zipPath, setZipPath] = useState('');
   const [folders, setFolders] = useState<Artifact[]>([]);
   const [error, setError] = useState('');
@@ -104,6 +140,7 @@ export default function ContainerViewer({
   const pendingEntry = useRef<AbortController>(undefined);
   const requestedFocus = useRef<{ path?: string }>(undefined);
   const workspaceFolder = folders.at(-1) ?? (artifact.entries ? artifact : undefined);
+  const nested = selected?.artifact.format.kind === 'container';
   const currentPath = workspaceFolder?.path ?? zipPath;
   const readArchive = (signal: AbortSignal) => (offset: number, length: number) =>
     readRange(artifact, offset, length, signal);
@@ -149,7 +186,13 @@ export default function ContainerViewer({
     };
   }, [artifact]);
 
-  useEffect(() => () => pendingEntry.current?.abort(), []);
+  useEffect(
+    () => () => {
+      pendingEntry.current?.abort();
+      pendingEntry.current = undefined;
+    },
+    [],
+  );
   useEffect(() => {
     const file = selected?.artifact;
     return () => {
@@ -163,6 +206,10 @@ export default function ContainerViewer({
       kind: 'container' as const,
       entry: selected?.path,
       entryFormat: selected?.artifact.format.id,
+      textView:
+        textContext.current?.file === selected?.artifact
+          ? textContext.current?.navigation
+          : undefined,
     };
     onContext(context);
     if (selected?.artifact.format.id !== 'text') return;
@@ -173,7 +220,12 @@ export default function ContainerViewer({
         const textPreview = new TextDecoder('utf-8', { fatal: true }).decode(bytes, {
           stream: bytes.byteLength < selected.artifact.size,
         });
-        onContext({ ...context, textPreview });
+        const navigation =
+          textContext.current?.file === selected.artifact
+            ? textContext.current.navigation
+            : undefined;
+        textContext.current = { file: selected.artifact, navigation, excerpt: textPreview };
+        onContext({ ...context, textPreview, textView: navigation });
       })
       .catch(() => {});
     return () => abort.abort();
@@ -198,6 +250,31 @@ export default function ContainerViewer({
   const visibleRows: Row[] =
     workspaceFolder?.entries?.filter(({ name }) => name.toLowerCase().includes(query)) ??
     archiveRows(contents, zipPath, query);
+  const folderPath = workspaceFolder ? folders.map(({ name }) => name).join('/') : zipPath;
+  const rowPath = (row: Row) =>
+    workspaceFolder ? [folderPath, row.name].filter(Boolean).join('/') : row.path;
+  const canGoUp = Boolean(selected || folders.length || zipPath || breadcrumbs.length);
+  useLayoutEffect(() => {
+    if (nested || loading || (!workspaceFolder && !zip && !packedEntries)) return;
+    const entries = [];
+    let characters = 0;
+    for (const row of visibleRows.slice(0, 100)) {
+      const path = rowPath(row);
+      if (!path || path.length > 4096) continue;
+      characters += path.length;
+      if (characters > 16000) break;
+      entries.push({ path, directory: row.directory });
+    }
+    onContainerContext?.({
+      kind: workspaceFolder ? 'folder' : 'archive',
+      folder: folderPath,
+      filter,
+      entries,
+      entryCount: visibleRows.length,
+      canGoUp,
+      selected: selected && selected.path.length <= 4096 ? selected.path : undefined,
+    });
+  });
 
   useLayoutEffect(() => {
     const focus = requestedFocus.current;
@@ -210,6 +287,7 @@ export default function ContainerViewer({
 
   const clearSelection = () => {
     pendingEntry.current?.abort();
+    pendingEntry.current = undefined;
     setOpening(false);
     setSelected(undefined);
     onPreview?.(artifact);
@@ -260,12 +338,11 @@ export default function ContainerViewer({
     return Uint8Array.from(packedEntries![row.source ?? path]).buffer;
   };
 
-  const readSelectedAsset = useMemo(() => {
+  const assetReader = (source: string): AssetReader => {
     const cache = new Map<string, Promise<ArrayBuffer>>();
     let bytes = 0;
     return async (reference: string, signal: AbortSignal): Promise<ArrayBuffer> => {
       signal.throwIfAborted();
-      if (!selected) throw new Error('Open a file to load its assets.');
       const packagePaths = packageAssetPaths(reference);
       let path: string;
       let dependency: Artifact | undefined;
@@ -285,7 +362,7 @@ export default function ContainerViewer({
           dependency = found[0];
           path = dependency.path;
         } else {
-          path = resolveAssetPath(selected.source, reference);
+          path = resolveAssetPath(source, reference);
           dependency = await openPath(path, signal);
         }
         if (dependency.entries) throw new Error(`Asset is a folder: ${reference}`);
@@ -296,7 +373,7 @@ export default function ContainerViewer({
         if (found.length !== 1)
           throw new Error(`${found.length ? 'Ambiguous' : 'Missing'} package asset: ${reference}`);
         path = found[0];
-      } else path = resolveAssetPath(selected.source, reference);
+      } else path = resolveAssetPath(source, reference);
       let pending = cache.get(path);
       if (!pending) {
         const size =
@@ -307,9 +384,13 @@ export default function ContainerViewer({
         if (cache.size >= 64 || size > 64 * 1024 * 1024 - bytes)
           throw new Error('Model assets exceed the 64 MiB or 64 file preview limit.');
         bytes += size;
-        pending = dependency
-          ? readBytes(dependency, undefined, false, signal)
-          : readEntry(path, signal);
+        pending = (
+          dependency ? readBytes(dependency, undefined, false, signal) : readEntry(path, signal)
+        ).catch((error) => {
+          cache.delete(path);
+          bytes -= size;
+          throw error;
+        });
         cache.set(path, pending);
       }
       const data = await pending;
@@ -317,14 +398,14 @@ export default function ContainerViewer({
       // The parser can transfer ownership to a worker without detaching the cached copy.
       return data.slice(0);
     };
-  }, [artifact, selected, zip, packedEntries, contents, workspaceFolder]);
+  };
 
-  const choose = async (row: Row) => {
+  const choose = async (row: Row, beforeOpen?: () => void, commandSignal?: AbortSignal) => {
     if (textEditor?.dirty) return;
     pendingEntry.current?.abort();
     const abort = new AbortController();
     pendingEntry.current = abort;
-    const { signal } = abort;
+    const signal = commandSignal ? AbortSignal.any([abort.signal, commandSignal]) : abort.signal;
     const timeout = new Error('File preview timed out.');
     const timer = setTimeout(() => abort.abort(timeout), 20000);
     setError('');
@@ -335,6 +416,7 @@ export default function ContainerViewer({
       if (directory) {
         const folder = workspaceFolder ? await openPath(path, signal) : undefined;
         signal.throwIfAborted();
+        beforeOpen?.();
         clearSelection();
         requestedFocus.current = {};
         if (folder) setFolders((ancestors) => [...ancestors, folder]);
@@ -352,7 +434,9 @@ export default function ContainerViewer({
         child.depth = (artifact.depth ?? 0) + 1;
       }
       signal.throwIfAborted();
-      onPreview?.(child);
+      beforeOpen?.();
+      const readAsset = assetReader(path);
+      onPreview?.(child, readAsset);
       setSelected({
         path: workspaceFolder
           ? [...folders.map((folder) => folder.name), child.name].join('/')
@@ -360,17 +444,77 @@ export default function ContainerViewer({
         artifact: child,
         source: path,
         viewKey: `${child.id}:${child.revision}`,
+        readAsset,
       });
       temporaryFile = undefined;
     } catch (e) {
       if (!signal.aborted || signal.reason === timeout)
         setError(e instanceof Error ? e.message : 'Couldn’t open file.');
+      if (beforeOpen) throw e;
     } finally {
       if (temporaryFile) releaseLocalFile(temporaryFile);
       clearTimeout(timer);
-      if (!signal.aborted || signal.reason === timeout) setOpening(false);
+      if (pendingEntry.current === abort) {
+        pendingEntry.current = undefined;
+        setOpening(false);
+      }
     }
   };
+  const handled = useRef<string>(undefined);
+  const changeContainer = useEffectEvent(async (command: NonNullable<ViewerProps['command']>) => {
+    if (command.action.kind !== 'container_view' || command.signal?.aborted) return;
+    const { action, id, signal } = command;
+    const done = (message: string) => viewerProps.onCommandResult?.(id, message);
+    try {
+      if (action.filter !== undefined) {
+        setFilter(action.filter);
+        done('Filtered entries.');
+        return;
+      }
+      if (textEditor?.dirty || textEditor?.busy || opening)
+        throw new Error('Wait for the current file operation.');
+      if (action.open !== undefined) {
+        const path = action.open;
+        const entry = workspaceFolder
+          ? rows.find((row) => rowPath(row) === path)
+          : contents.find((row) => row.path === path) ||
+            (contents.some((row) => row.path.startsWith(path + '/'))
+              ? { path, directory: true }
+              : undefined);
+        if (!entry) throw new Error('Choose an entry in this archive or folder.');
+        // Complete the live command before the file handoff replaces its view session.
+        await choose(entry, () => done('Opened entry.'), signal);
+        return;
+      }
+      let go: (() => void) | undefined;
+      if (action.navigate === 'root') go = breadcrumbs[0]?.navigate ?? (() => showFolder(0));
+      else if (selected || folderNames.length > 1)
+        go = () => showFolder(folderNames.length - (selected ? 1 : 2));
+      else go = breadcrumbs.at(-1)?.navigate;
+      if (!go) throw new Error('This browser is already at its root.');
+      done('Changed folder.');
+      go();
+    } catch (error) {
+      if (!signal?.aborted)
+        viewerProps.onCommandResult?.(
+          id,
+          error instanceof Error ? error.message : 'Couldn’t navigate entries.',
+          true,
+        );
+    }
+  });
+  const command = viewerProps.command;
+  useEffect(() => {
+    if (
+      nested ||
+      !command ||
+      command.action.kind !== 'container_view' ||
+      handled.current === command.id
+    )
+      return;
+    handled.current = command.id;
+    void changeContainer(command);
+  }, [nested, command]);
   const navigate = (event: KeyboardEvent<HTMLUListElement>) => {
     if (!(event.target instanceof HTMLButtonElement)) return;
     const buttons = Array.from(event.currentTarget.querySelectorAll('button'));
@@ -389,7 +533,16 @@ export default function ContainerViewer({
     event.preventDefault();
   };
   const Viewer = selected && resolveViewer(selected.artifact.format);
-  const nested = selected?.artifact.format.kind === 'container';
+  const saveEntry = async () => {
+    if (!selected) return;
+    try {
+      const { artifact: file } = selected;
+      const bytes = await readBytes(file);
+      await downloadArtifact(leafName(selected.source), file.format.mime, bytes);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Couldn’t save an entry copy.');
+    }
+  };
   const entry = selected && zip?.entries.get(selected.source);
   const memberEditor =
     textEditor &&
@@ -456,6 +609,7 @@ export default function ContainerViewer({
               aria-label="Filter entries"
               placeholder="Filter files"
               value={filter}
+              maxLength={256}
               onChange={(e) => setFilter(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowDown' && list.current?.querySelector('button')) {
@@ -464,6 +618,18 @@ export default function ContainerViewer({
                 }
               }}
             />
+            {!workspaceFolder && selected && canDownloadArtifact() && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Save entry copy"
+                title="Save entry copy"
+                disabled={opening}
+                onClick={() => void saveEntry()}
+              >
+                <Icon name="download" />
+              </button>
+            )}
           </div>
           <ul ref={list} className="file-entries" onKeyDown={navigate}>
             {visibleRows.map((row) => {
@@ -510,11 +676,12 @@ export default function ContainerViewer({
               <Viewer
                 key={selected.viewKey}
                 artifact={selected.artifact}
-                onContext={onContext}
+                onContext={childContext}
+                onContainerContext={onContainerContext}
                 onPreview={onPreview}
                 {...viewerProps}
                 textEditor={memberEditor}
-                readAsset={readSelectedAsset}
+                readAsset={selected.readAsset}
                 breadcrumbs={[...breadcrumbs, ...folderCrumbs]}
               />
             </Suspense>

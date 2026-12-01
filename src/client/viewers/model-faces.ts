@@ -17,6 +17,17 @@ function triangleAt(mesh: Mesh, index: number, triangle: Triangle) {
   return triangle;
 }
 
+export function sameFace(previous: Mesh, previousFace: FacePatch, next: Mesh, nextFace: FacePatch) {
+  if (previousFace.triangles.length !== nextFace.triangles.length) return false;
+  const a = new Triangle();
+  const b = new Triangle();
+  return previousFace.triangles.every((index, i) => {
+    triangleAt(previous, index, a);
+    triangleAt(next, nextFace.triangles[i], b);
+    return a.a.equals(b.a) && a.b.equals(b.b) && a.c.equals(b.c);
+  });
+}
+
 const pointKey = (point: Vector3) => `${point.x},${point.y},${point.z}`;
 function edges({ a, b, c }: Triangle) {
   const points = [a, b, c].map(pointKey);
