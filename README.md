@@ -6,7 +6,7 @@ Preview local files beside your Codex chat. Inspect 3D scenes and CAD parts, exp
 
 ## Install in Codex Desktop
 
-**[Download Tesseract for Mac (Apple silicon)](https://github.com/nolantopper/tesseract/releases/download/v0.7.28/tesseract-0.7.28-darwin-arm64.zip).** The ZIP includes Node.js. [Latest release](https://github.com/nolantopper/Tesseract/releases/latest)
+**[Download Tesseract for Mac (Apple silicon)](https://github.com/nolantopper/tesseract/releases/download/v0.8.0/tesseract-0.8.0-darwin-arm64.zip).** The ZIP includes Node.js. [Latest release](https://github.com/nolantopper/Tesseract/releases/latest)
 
 1. Unzip the download and keep the extracted `tesseract` folder for updates.
 2. With the Codex CLI installed, paste this into Terminal. Adjust the first line if you unzipped the folder somewhere other than Downloads. [Codex CLI setup](https://developers.openai.com/codex/cli)
