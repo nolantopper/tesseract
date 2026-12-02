@@ -579,6 +579,38 @@ export default function ContainerViewer({
     >
       <div className="container-layout" data-nested={nested || undefined}>
         <aside className="file-list" aria-label="Files" hidden={nested}>
+          <ul ref={list} className="file-entries" onKeyDown={navigate}>
+            {visibleRows.map((row) => {
+              const active = !row.directory && selected?.source === row.path;
+              const label = row.name ?? (query ? row.path : leafName(row.path));
+              return (
+                <li key={row.path}>
+                  <button
+                    type="button"
+                    aria-pressed={row.directory ? undefined : active}
+                    data-path={row.path}
+                    data-directory={row.directory || undefined}
+                    disabled={textEditor?.dirty}
+                    title={row.path}
+                    onClick={() => void choose(row)}
+                  >
+                    <Icon name={row.directory ? 'folder' : 'file'} />
+                    <span>{label}</span>
+                    {active && <Icon name="check" />}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {loading && (
+            <p className="preview-note" role="status">
+              Reading archive…
+            </p>
+          )}
+          {error && <p role="alert">{error}</p>}
+          {!loading && !error && !visibleRows.length && (
+            <p className="preview-note">{query ? 'No matching files' : 'No files'}</p>
+          )}
           {!nested && (
             <nav className="file-breadcrumbs" aria-label="Folder location">
               {trail.map(({ name, navigate }, index) => (
@@ -631,38 +663,6 @@ export default function ContainerViewer({
               </button>
             )}
           </div>
-          <ul ref={list} className="file-entries" onKeyDown={navigate}>
-            {visibleRows.map((row) => {
-              const active = !row.directory && selected?.source === row.path;
-              const label = row.name ?? (query ? row.path : leafName(row.path));
-              return (
-                <li key={row.path}>
-                  <button
-                    type="button"
-                    aria-pressed={row.directory ? undefined : active}
-                    data-path={row.path}
-                    data-directory={row.directory || undefined}
-                    disabled={textEditor?.dirty}
-                    title={row.path}
-                    onClick={() => void choose(row)}
-                  >
-                    <Icon name={row.directory ? 'folder' : 'file'} />
-                    <span>{label}</span>
-                    {active && <Icon name="check" />}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          {loading && (
-            <p className="preview-note" role="status">
-              Reading archive…
-            </p>
-          )}
-          {error && <p role="alert">{error}</p>}
-          {!loading && !error && !visibleRows.length && (
-            <p className="preview-note">{query ? 'No matching files' : 'No files'}</p>
-          )}
         </aside>
         <div className="file-preview">
           {selected && Viewer ? (

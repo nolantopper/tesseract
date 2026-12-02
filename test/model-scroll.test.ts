@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PerspectiveCamera, Vector3 } from 'three';
-import { scrollModelCamera, surfaceScrollScale } from '../src/client/viewers/model-scroll.js';
+import {
+  recoverScrollClearance,
+  scrollModelCamera,
+  scrollSurfaceClearance,
+  scrollTravelScale,
+  wheelScrollGain,
+} from '../src/client/viewers/model-scroll.js';
 
 test('wheel travel stays constant approaching, passing, and backing away from the pivot', () => {
   const camera = new PerspectiveCamera();
@@ -16,12 +22,25 @@ test('wheel travel stays constant approaching, passing, and backing away from th
   }
 });
 
-test('a surface eases scroll speed from full travel to a 25 percent floor', () => {
-  assert.equal(surfaceScrollScale(0, 10), 0.25);
-  assert.equal(surfaceScrollScale(5, 10), 0.625);
-  assert.equal(surfaceScrollScale(10, 10), 1);
-  assert.equal(surfaceScrollScale(100, 10), 1);
-  let distance = 0.25;
-  for (let i = 0; i < 11; i++) distance -= 0.1 * surfaceScrollScale(distance, 10);
-  assert.ok(distance < 0);
+test('open-space scroll is faster outside with a continuous transition at the bounds', () => {
+  const travel = (outside: number) => 100 * wheelScrollGain * scrollTravelScale(1, outside, 10);
+  assert.ok(Math.abs(travel(0) - 0.06) < 1e-10);
+  assert.ok(Math.abs(travel(5) - 0.082) < 1e-10);
+  assert.ok(Math.abs(travel(10) - 0.104) < 1e-10);
+});
+
+test('the same wall floor applies inside and outside and releases over time', () => {
+  assert.equal(scrollSurfaceClearance(0, 10), 0);
+  assert.equal(scrollSurfaceClearance(5, 10), 0.5);
+  assert.equal(scrollSurfaceClearance(10, 10), 1);
+  for (const outside of [0, 10]) {
+    const atWall = scrollTravelScale(0, outside, 10);
+    assert.ok(Math.abs(100 * wheelScrollGain * atWall - 0.024) < 1e-10);
+    let distance = 0.25;
+    for (let i = 0; i < 11; i++)
+      distance -= 0.1 * scrollTravelScale(scrollSurfaceClearance(distance, 10), outside, 10);
+    assert.ok(distance < 0);
+  }
+  assert.equal(recoverScrollClearance(0, 40), 0.5);
+  assert.equal(recoverScrollClearance(recoverScrollClearance(0, 40), 40), 1);
 });

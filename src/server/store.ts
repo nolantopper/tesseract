@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { basename } from 'node:path';
-import type { Stats } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { constants, lstatSync, realpathSync, renameSync, type Stats } from 'node:fs';
+import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { detectFormat, formatProbeSize } from '../shared/formats.js';
+import { decodeTextSource, textLimit } from '../shared/text-source.js';
 import type { Artifact, Selection } from '../shared/types.js';
 import { selectionKey } from '../shared/view.js';
 import { FileAccess } from './files.js';
@@ -83,6 +85,50 @@ export class ArtifactStore {
     const path = this.artifacts.get(id)?.path ?? reopenPath;
     if (!path) throw new Error('Artifact is no longer registered. Open it again.');
     return this.inspect(path);
+  }
+  private requireEditableText(artifact: Artifact) {
+    if (!this.files.writableFiles.has(artifact.path))
+      throw new Error('This file has not been configured for direct editing.');
+    if (artifact.format.id !== 'text' || artifact.size > textLimit)
+      throw new Error('Direct editing requires a text file up to 256 KiB.');
+  }
+  async openEditableText(artifact: Artifact) {
+    this.requireEditableText(artifact);
+    await access(artifact.path, constants.W_OK);
+    const bytes = await this.read(artifact.id, 0, artifact.size, artifact.revision);
+    decodeTextSource(Uint8Array.from(bytes).buffer);
+  }
+  async saveEditableText(id: string, revision: string, bytes: Buffer) {
+    const registered = this.artifacts.get(id);
+    if (!registered) throw new Error('Artifact is no longer registered. Open it again.');
+    this.requireEditableText(registered);
+    const path = registered.path;
+    const current = await this.get(id);
+    if (current.path !== path || current.revision !== revision) return { conflict: true };
+    this.requireEditableText(current);
+    if (bytes.byteLength > textLimit) throw new Error('Edited text exceeds 256 KiB.');
+    decodeTextSource(Uint8Array.from(bytes).buffer);
+    const format = detectFormat(path, bytes.subarray(0, formatProbeSize(path)));
+    if (format.id !== current.format.id) throw new Error('The edit changed the file format.');
+
+    await access(path, constants.W_OK);
+    const original = lstatSync(path, { throwIfNoEntry: false });
+    if (!original?.isFile() || realpathSync(path) !== path || fileRevision(original) !== revision)
+      return { conflict: true };
+    const directory = await mkdtemp(join(dirname(path), '.tesseract-'));
+    const temporary = join(directory, 'text');
+    try {
+      await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
+      await chmod(temporary, original.mode & 0o777);
+      // Check and replace without yielding so two saves cannot commit the same revision.
+      const latest = lstatSync(path, { throwIfNoEntry: false });
+      if (!latest?.isFile() || realpathSync(path) !== path || fileRevision(latest) !== revision)
+        return { conflict: true };
+      renameSync(temporary, path);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+    return { artifact: await this.inspect(path) };
   }
   async read(id: string, offset: number, length: number, revision: string) {
     const a = await this.get(id);

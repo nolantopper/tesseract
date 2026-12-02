@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { convertedMediaUrl, mediaUrl } from '../backend';
-import { ImageViewControls, useImageView } from './ImageViewControls';
+import { useImageView } from './image-view';
 import { usePreviewCommand } from './preview-command';
 import { lastIndexAtOrBefore } from './playback-view';
 
@@ -251,26 +251,23 @@ export default function MediaViewer({
           />
         </div>
       ) : (
-        <>
-          <div className="preview-stage media-stage image-scroll" ref={imageView.stage}>
-            <div className="image-content">
-              <img
-                alt={artifact.name}
-                src={url}
-                style={imageView.style}
-                onLoad={({ currentTarget }) => {
-                  setImageSize({
-                    width: currentTarget.naturalWidth,
-                    height: currentTarget.naturalHeight,
-                  });
-                  setReadyUrl(url);
-                }}
-                onError={failed}
-              />
-            </div>
+        <div className="preview-stage media-stage image-scroll" ref={imageView.stage}>
+          <div className="image-content">
+            <img
+              alt={artifact.name}
+              src={url}
+              style={imageView.style}
+              onLoad={({ currentTarget }) => {
+                setImageSize({
+                  width: currentTarget.naturalWidth,
+                  height: currentTarget.naturalHeight,
+                });
+                setReadyUrl(url);
+              }}
+              onError={failed}
+            />
           </div>
-          <ImageViewControls {...imageView} />
-        </>
+        </div>
       )}
       {converted && <p className="preview-note">Converted preview</p>}
     </div>

@@ -129,15 +129,6 @@
 .map-stage canvas:active {
   cursor: grabbing;
 }
-.map-controls {
-  position: absolute;
-  bottom: 8px;
-  right: 8px;
-  display: flex;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
-}
 .structured-detail {
   display: grid;
   grid-template-columns: auto 1fr;

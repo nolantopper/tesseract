@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { embeddedParserWorker, readAsset as readWorkspaceAsset, readBytes } from '../backend';
 import Select from '../Select';
-import { ImageViewControls, useImageView } from './ImageViewControls';
+import { useImageView } from './image-view';
 import { usePreviewCommand } from './preview-command';
 import { orientImage } from './image-orientation';
 import {
@@ -229,6 +229,35 @@ export default function RasterViewer({
   const useSelector = !!group?.labels && group.count > 1;
   return (
     <div className="raster-view" onDoubleClick={(event) => event.stopPropagation()}>
+      <div
+        className="preview-stage media-stage raster-stage image-scroll"
+        ref={imageView.stage}
+        data-shared={frame && sharedItemId === id ? 'true' : undefined}
+      >
+        {frame ? (
+          <div className="image-content">
+            <canvas
+              ref={canvas}
+              style={imageView.style}
+              aria-label={`${label} preview`}
+              aria-pressed={sharedItemId === id}
+              role="button"
+              tabIndex={0}
+              title="Share with chat"
+              onDoubleClick={share}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                if (!event.repeat) share();
+              }}
+            />
+          </div>
+        ) : (
+          <div className="empty" role={error ? 'alert' : 'status'}>
+            {error || 'Loading image…'}
+          </div>
+        )}
+      </div>
       {!failed && (groups.length > 1 || useSelector) && (
         <div className="raster-selectors">
           {groups.length > 1 && (
@@ -264,35 +293,6 @@ export default function RasterViewer({
           )}
         </div>
       )}
-      <div
-        className="preview-stage media-stage raster-stage image-scroll"
-        ref={imageView.stage}
-        data-shared={frame && sharedItemId === id ? 'true' : undefined}
-      >
-        {frame ? (
-          <div className="image-content">
-            <canvas
-              ref={canvas}
-              style={imageView.style}
-              aria-label={`${label} preview`}
-              aria-pressed={sharedItemId === id}
-              role="button"
-              tabIndex={0}
-              title="Share with chat"
-              onDoubleClick={share}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' && event.key !== ' ') return;
-                event.preventDefault();
-                if (!event.repeat) share();
-              }}
-            />
-          </div>
-        ) : (
-          <div className="empty" role={error ? 'alert' : 'status'}>
-            {error || 'Loading image…'}
-          </div>
-        )}
-      </div>
       {!failed && group && !useSelector && group.count > 1 && (
         <div className="raster-controls">
           <input
@@ -310,7 +310,6 @@ export default function RasterViewer({
           </span>
         </div>
       )}
-      {!failed && <ImageViewControls {...imageView} />}
     </div>
   );
 }

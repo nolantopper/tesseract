@@ -8,6 +8,7 @@ import cadWorkerUrl from './cad.worker?worker&url';
 import { parseMeshAsset } from './mesh-assets';
 import type { Joint } from './model-joints';
 import { disposeModel, objectFromParts, partsFromObject, type Part } from './model-parts';
+import type { ModelImage } from './model-textures';
 import ModelWorker from './model.worker?worker&inline';
 import { parsePrintModel } from './print-model';
 
@@ -24,6 +25,7 @@ type ModelPreview =
 type WorkerResult = {
   type?: undefined;
   parts?: Part[];
+  images?: Map<string, ModelImage>;
   joints?: Joint[];
   empty?: boolean;
   error?: string;
@@ -70,7 +72,30 @@ export async function loadModelPreview(
   const result = await loadModelInWorker(artifact, data, loadAsset, signal);
   signal.throwIfAborted();
   if (result.empty) return { empty: true };
-  return { object: objectFromParts(result.parts ?? []), joints: result.joints };
+  const images = new Map<string, ImageBitmap>();
+  try {
+    let pixels = 0;
+    for (const [name, { data, mime, width, height }] of result.images ?? []) {
+      // Bound decoded storage separately from the package's encoded byte limit.
+      if (pixels + width * height > 32 * 1024 * 1024) continue;
+      try {
+        const image = await createImageBitmap(new Blob([data], { type: mime }), {
+          imageOrientation: 'flipY',
+          premultiplyAlpha: 'none',
+          colorSpaceConversion: 'none',
+        });
+        images.set(name, image);
+        pixels += width * height;
+      } catch {
+        // A texture that fails to decode leaves the material's base values in place.
+      }
+      signal.throwIfAborted();
+    }
+    return { object: objectFromParts(result.parts ?? [], images), joints: result.joints };
+  } catch (error) {
+    for (const image of images.values()) image.close();
+    throw error;
+  }
 }
 
 async function loadModelInWorker(

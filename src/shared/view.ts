@@ -16,6 +16,15 @@ export const maxModelJoints = 128;
 const xyz = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]);
 const modelAxesPlacement = z.enum(['off', 'corner', 'origin']);
 export type ModelAxesPlacement = z.infer<typeof modelAxesPlacement>;
+const modelNavigation = z.strictObject({
+  scrollSpeed: z.number().min(0.25).max(4).describe('Scroll-to-zoom multiplier. Default is 1.'),
+  rotationMode: z
+    .enum(['auto', 'pivot', 'orbit'])
+    .describe(
+      'Auto pivots inside a mesh and orbits outside. Pivot always turns in place. Orbit always circles the target. Default is auto.',
+    ),
+});
+export type ModelNavigation = z.infer<typeof modelNavigation>;
 export const selectedFace = z.object({
   kind: z.enum(['surface', 'planar', 'triangle']),
   index: z.number().int().nonnegative(),
@@ -148,6 +157,7 @@ export const viewerContext = z.discriminatedUnion('kind', [
     stlBounds: z.object({ min: xyz, max: xyz }).optional(),
     objBounds: z.object({ min: xyz, max: xyz }).optional(),
     axes: modelAxesPlacement.optional(),
+    navigation: modelNavigation.optional(),
   }),
   z.object({
     kind: z.literal('mcap'),
@@ -282,6 +292,7 @@ export const modelViewPresets = [
 ] as const;
 export type ModelViewPreset = (typeof modelViewPresets)[number];
 export const modelViewAction = z.discriminatedUnion('kind', [
+  modelNavigation.partial().extend({ kind: z.literal('set_model_navigation') }),
   z.strictObject({ kind: z.literal('fit_model') }),
   z.strictObject({
     kind: z.literal('zoom_model'),
@@ -633,6 +644,11 @@ export function validateViewAction(
       return;
     case 'set_model_axes':
       if (context?.kind !== 'model') throw new Error('Open a 3D model to show its axes.');
+      return;
+    case 'set_model_navigation':
+      if (context?.kind !== 'model') throw new Error('Open a 3D model to change its navigation.');
+      if (action.scrollSpeed === undefined && action.rotationMode === undefined)
+        throw new Error('Choose a scroll speed or rotation mode.');
       return;
     case 'fit_model':
     case 'zoom_model':

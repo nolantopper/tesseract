@@ -131,6 +131,47 @@ test('workspace setup keeps samples and rejects a file path without modifying co
       '--root',
       '${PLUGIN_ROOT}/samples',
     ]);
+    const file = resolve(first, 'example.html');
+    await writeFile(file, '<h1>Example</h1>');
+    const withFile = configure('--write-file', file);
+    assert.equal(withFile.status, 0, withFile.stderr);
+    assert.deepEqual(JSON.parse(await readFile(config, 'utf8')).mcpServers.tesseract.args, [
+      '${PLUGIN_ROOT}/dist/server/index.js',
+      '--root',
+      '${PLUGIN_ROOT}/samples',
+      '--write-file',
+      await realpath(file),
+    ]);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+test('a writable text file outside the read roots only grants access to that file', async () => {
+  const temp = await mkdtemp(resolve(tmpdir(), 'tesseract-write-file-'));
+  try {
+    const root = resolve(temp, 'root');
+    await mkdir(root);
+    const allowed = resolve(temp, 'edit.html');
+    const sibling = resolve(temp, 'sibling.html');
+    await writeFile(allowed, '<h1>Example</h1>');
+    await writeFile(sibling, '<h1>Sibling</h1>');
+    const target = await realpath(allowed);
+    const store = new ArtifactStore(await FileAccess.create([root], [target]));
+    const artifact = await store.inspect(target);
+    await store.openEditableText(artifact);
+    await assert.rejects(store.inspect(sibling), /outside/);
+    await assert.rejects(store.inspect(temp), /outside/);
+    const payloads = ['<h1>First</h1>', '<h1>Second</h1>'];
+    const saves = await Promise.all(
+      payloads.map((value) =>
+        store.saveEditableText(artifact.id, artifact.revision, Buffer.from(value)),
+      ),
+    );
+    assert.equal(saves.filter((save) => save.conflict).length, 1);
+    assert.equal(
+      await readFile(allowed, 'utf8'),
+      payloads[saves.findIndex((save) => save.artifact)],
+    );
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

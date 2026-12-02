@@ -191,70 +191,6 @@ export default function TableViewer({
 
   return (
     <div className="structured-view" onDoubleClick={(event) => event.stopPropagation()}>
-      <div className="structured-controls">
-        {data.table && (
-          <Select
-            aria-label="Table"
-            value={data.table}
-            disabled={loading}
-            onChange={(event) => {
-              select('');
-              setFilter('');
-              setSort(undefined);
-              setColumns(undefined);
-              void inspect({ table: event.target.value }).catch(() => {});
-            }}
-          >
-            {data.tables.map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </Select>
-        )}
-        <input
-          type="search"
-          aria-label="Filter visible rows"
-          placeholder="Filter visible rows"
-          value={filter}
-          maxLength={256}
-          onChange={(event) => setFilter(event.target.value)}
-        />
-        {columns && (
-          <button type="button" onClick={() => setColumns(undefined)}>
-            Show all columns
-          </button>
-        )}
-        <div className="structured-pagination" role="group" aria-label="Pages">
-          <button
-            className="icon-button previous"
-            title="Previous page"
-            aria-label="Previous page"
-            disabled={loading || !data.offset}
-            onClick={() =>
-              void inspect({ table: data.table, offset: Math.max(0, data.offset - 64) }).catch(
-                () => {},
-              )
-            }
-          >
-            <Icon name="chevron" />
-          </button>
-          <span className="preview-note">
-            {data.rows.length ? `${data.offset + 1}–${data.offset + data.rows.length}` : '0'}
-          </span>
-          <button
-            className="icon-button"
-            title="Next page"
-            aria-label="Next page"
-            disabled={loading || !data.more}
-            onClick={() =>
-              void inspect({ table: data.table, offset: data.offset + data.rows.length }).catch(
-                () => {},
-              )
-            }
-          >
-            <Icon name="chevron" />
-          </button>
-        </div>
-      </div>
       {error && (
         <div className="preview-note" role="alert">
           {error}
@@ -352,6 +288,70 @@ export default function TableViewer({
       ) : (
         <div className="empty">No tables</div>
       )}
+      <div className="structured-controls">
+        {data.table && (
+          <Select
+            aria-label="Table"
+            value={data.table}
+            disabled={loading}
+            onChange={(event) => {
+              select('');
+              setFilter('');
+              setSort(undefined);
+              setColumns(undefined);
+              void inspect({ table: event.target.value }).catch(() => {});
+            }}
+          >
+            {data.tables.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </Select>
+        )}
+        <input
+          type="search"
+          aria-label="Filter visible rows"
+          placeholder="Filter visible rows"
+          value={filter}
+          maxLength={256}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+        {columns && (
+          <button type="button" onClick={() => setColumns(undefined)}>
+            Show all columns
+          </button>
+        )}
+        <div className="structured-pagination" role="group" aria-label="Pages">
+          <button
+            className="icon-button previous"
+            title="Previous page"
+            aria-label="Previous page"
+            disabled={loading || !data.offset}
+            onClick={() =>
+              void inspect({ table: data.table, offset: Math.max(0, data.offset - 64) }).catch(
+                () => {},
+              )
+            }
+          >
+            <Icon name="chevron" />
+          </button>
+          <span className="preview-note">
+            {data.rows.length ? `${data.offset + 1}–${data.offset + data.rows.length}` : '0'}
+          </span>
+          <button
+            className="icon-button"
+            title="Next page"
+            aria-label="Next page"
+            disabled={loading || !data.more}
+            onClick={() =>
+              void inspect({ table: data.table, offset: data.offset + data.rows.length }).catch(
+                () => {},
+              )
+            }
+          >
+            <Icon name="chevron" />
+          </button>
+        </div>
+      </div>
       {data.note && <div className="preview-note">{data.note}</div>}
     </div>
   );

@@ -12,6 +12,7 @@ import { gzip } from 'node:zlib';
 import { z } from 'zod';
 import { stlFileInput, artifactFileInput, nativeExtensions } from '../shared/file-entrypoint.js';
 import { formats } from '../shared/formats.js';
+import { textLimit } from '../shared/text-source.js';
 import { idSchema, selectionSchema } from './schemas.js';
 import type { ArtifactStore } from './store.js';
 import { version } from '../shared/version.js';
@@ -99,26 +100,31 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string) {
         title: name.replaceAll('_', ' '),
         description:
           name === 'artifact_open'
-            ? 'Preview an artifact within the configured workspace roots. For MCAP, use layout.allTopics=true for every topic, or layout.panes and layout.columns for a custom synchronized arrangement. Inspect the recording for topic IDs. Use the desktop file panel for a user-chosen file.'
+            ? 'Preview an artifact within the configured workspace roots. For text specifically configured for write access, pass its absolute path and editText=true to open an autosaving editor in Tesseract. For MCAP, use layout.allTopics=true for every topic, or layout.panes and layout.columns for a custom synchronized arrangement. Inspect the recording for topic IDs.'
             : name === 'artifact_refresh'
               ? 'Reinspect a workspace artifact after editing. Preserves its reference and clears stale selections.'
               : 'Inspect workspace artifact type, size, revision, and MCAP summary without transferring file contents.',
         inputSchema: z.object({
           path: z.string().min(1).max(4096),
           layout: (name === 'artifact_open' ? mcapLayout : z.never()).optional(),
+          editText: (name === 'artifact_open' ? z.literal(true) : z.never()).optional(),
         }),
         annotations: readOnly,
         _meta: { ui: name === 'artifact_open' ? { resourceUri: RESOURCE_URI } : {} },
       },
-      ({ path, layout }) =>
+      ({ path, layout, editText }) =>
         run(async () => {
           const artifact = await store.inspect(path);
+          if (editText) await store.openEditableText(artifact);
           if (layout) {
             if (!artifact.mcap) throw new Error('Pane layouts require an MCAP recording.');
             validateMcapLayout(layout, artifact.mcap);
           }
           if (name === 'artifact_open') store.latestId = artifact.id;
-          return { artifact: layout ? { ...artifact, initialMcapLayout: layout } : artifact };
+          return {
+            artifact: layout ? { ...artifact, initialMcapLayout: layout } : artifact,
+            ...(editText && { editText }),
+          };
         }),
     );
   }
@@ -243,6 +249,21 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string) {
       _meta: { ui: { visibility: ['app'] } },
     },
     ({ artifactId, path }) => run(async () => ({ artifact: await store.get(artifactId, path) })),
+  );
+  registerAppTool(
+    server,
+    'artifact_save_workspace_text',
+    {
+      description: 'Save a configured workspace text file from the Tesseract editor.',
+      inputSchema: idSchema.extend({
+        revision: z.string(),
+        data: z.base64().max(4 * Math.ceil(textLimit / 3)),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    ({ artifactId, revision, data }) =>
+      run(() => store.saveEditableText(artifactId, revision, Buffer.from(data, 'base64'))),
   );
   registerAppTool(
     server,
@@ -373,7 +394,7 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string) {
     'artifact_change_view',
     {
       description:
-        'Queue an action in a shared Tesseract panel and poll artifact_get_view for its lastResult.id. Use fit_model, zoom_model, orbit_model, pan_model, or set_model_view to move the 3D camera. Use focus_model_part or isolate_model_part with an objectId from context.objects, and show_model_parts to exit isolation. Use image_view for zoom, pan, page, or frame. Use text_view to find text, jump to a line, or wrap. Use table_view to page, sort, filter, or select rows and columns. Use array_view to choose a dataset or decoded value range. Use map_view to zoom, pan, fit, or focus a feature. Use ml_view to choose a graph, section, filter, page, or item. Use container_view to filter entries, or open or navigate entries in the live tab. Use binary_view to display up to 512 bytes at an offset. Use playback for play, pause, seek, range, or loop on audio, video, and recordings. Use mcap_view.layout with allTopics=true for every MCAP topic, or panes to arrange up to 16 channels or graph fields in one to four columns. Each pane uses a channelId and an optional graph field. mcap_view can also change camera, time, range or topic filter. Use measure_faces for the minimum distance between the two shared mesh faces. Read lastResult.measurement for face IDs, distance, unit and the world-space displacement from first to second. Point at a model part with highlight_part and an objectId from context.objects, optionally with face.kind and face.index. Use clear_highlight to dismiss it. Use set_model_axes with placement corner, origin, or off to show or hide 3D axes. Other actions include mcap_sample, undo, capture, set_color, and set_joint. Actions affect the preview only.',
+        'Queue an action in a shared Tesseract panel and poll artifact_get_view for its lastResult.id. Use fit_model, zoom_model, orbit_model, pan_model, or set_model_view to move the 3D camera. Use focus_model_part or isolate_model_part with an objectId from context.objects, and show_model_parts to exit isolation. Use image_view for zoom, pan, page, or frame. Use text_view to find text, jump to a line, or wrap. Use table_view to page, sort, filter, or select rows and columns. Use array_view to choose a dataset or decoded value range. Use map_view to zoom, pan, fit, or focus a feature. Use ml_view to choose a graph, section, filter, page, or item. Use container_view to filter entries, or open or navigate entries in the live tab. Use binary_view to display up to 512 bytes at an offset. Use playback for play, pause, seek, range, or loop on audio, video, and recordings. Use mcap_view.layout with allTopics=true for every MCAP topic, or panes to arrange up to 16 channels or graph fields in one to four columns. Each pane uses a channelId and an optional graph field. mcap_view can also change camera, time, range or topic filter. Use measure_faces for the minimum distance between the two shared mesh faces. Read lastResult.measurement for face IDs, distance, unit and the world-space displacement from first to second. Point at a model part with highlight_part and an objectId from context.objects, optionally with face.kind and face.index. Use clear_highlight to dismiss it. Use set_model_navigation to set scroll-to-zoom speed or choose auto, pivot only, or orbit only for drag rotation. Read context.navigation for the current settings. Use set_model_axes with placement corner, origin, or off to show or hide 3D axes. Other actions include mcap_sample, undo, capture, set_color, and set_joint. Actions affect the preview only.',
       inputSchema: viewIdentity.extend({ action: previewViewAction }),
       annotations: { ...readOnly, readOnlyHint: false, idempotentHint: false },
     },

@@ -17,13 +17,6 @@ const paths = {
     </>
   ),
   check: <path d="m4.5 10 3.5 3.5 7.5-7.5" />,
-  clock: (
-    <>
-      <circle cx="10" cy="10" r="6.5" />
-      <path d="M10 6.5V10l2.5 1.5" />
-    </>
-  ),
-  spinner: <path d="M16.5 10a6.5 6.5 0 1 1-6.5-6.5" />,
   download: <path d="M10 3v9m-3.5-3.5L10 12l3.5-3.5M4 12.5V16h12v-3.5" />,
   expand: <path d="M7 3H3v4m10-4h4v4m0 6v4h-4m-6 0H3v-4" />,
   collapse: <path d="M3 7h4V3m6 0v4h4m0 6h-4v4m-6 0v-4H3" />,
@@ -31,14 +24,6 @@ const paths = {
   play: <path d="m7 4 9 6-9 6Z" />,
   pause: <path d="M7 4v12m6-12v12" />,
   chevron: <path d="m8 5 5 5-5 5" />,
-  minus: <path d="M4 10h12" />,
-  plus: <path d="M4 10h12m-6-6v12" />,
-  fit: (
-    <>
-      <rect x="5" y="5" width="10" height="10" rx="1" />
-      <path d="M3 7V3h4m6 0h4v4m0 6v4h-4m-6 0H3v-4" />
-    </>
-  ),
 } satisfies Record<string, ReactNode>;
 
 export function Icon({ name }: { name: keyof typeof paths }) {

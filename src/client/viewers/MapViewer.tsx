@@ -7,7 +7,6 @@ import {
   type PointerEvent,
 } from 'react';
 import type { ViewerProps } from '../../shared/types';
-import { Icon } from '../Icon';
 import Select from '../Select';
 import { useStructuredPreview } from './use-structured-preview';
 import { usePreviewCommand } from './preview-command';
@@ -274,7 +273,7 @@ export default function MapViewer({
         <canvas
           ref={canvas}
           aria-label="Map preview"
-          aria-keyshortcuts="Enter"
+          aria-keyshortcuts="Enter Home"
           tabIndex={0}
           onPointerDown={(event) => {
             if (event.button !== 0) return;
@@ -299,6 +298,11 @@ export default function MapViewer({
               share(feature);
               return;
             }
+            if (event.key === 'Home' || event.key === '+' || event.key === '-') {
+              event.preventDefault();
+              changeView({ zoom: event.key === 'Home' ? 'fit' : event.key === '+' ? 'in' : 'out' });
+              return;
+            }
             const direction: Record<string, MapPoint> = {
               ArrowLeft: [30, 0],
               ArrowRight: [-30, 0],
@@ -312,32 +316,6 @@ export default function MapViewer({
             }
           }}
         />
-        <div className="map-controls" role="group" aria-label="Map controls">
-          <button
-            className="icon-button"
-            title="Zoom out"
-            aria-label="Zoom out"
-            onClick={() => changeView({ zoom: 'out' })}
-          >
-            <Icon name="minus" />
-          </button>
-          <button
-            className="icon-button"
-            title="Fit map"
-            aria-label="Fit map"
-            onClick={() => changeView({ zoom: 'fit' })}
-          >
-            <Icon name="fit" />
-          </button>
-          <button
-            className="icon-button"
-            title="Zoom in"
-            aria-label="Zoom in"
-            onClick={() => changeView({ zoom: 'in' })}
-          >
-            <Icon name="plus" />
-          </button>
-        </div>
       </div>
       <div className="structured-controls">
         <Select

@@ -2,12 +2,20 @@ import { measurementUnit, measureInWorker } from './measure-faces';
 import type {
   FaceMeasurement,
   ModelAxesPlacement,
+  ModelNavigation,
   ModelViewAction,
   ModelViewPreset,
 } from '../../shared/view';
 import { createModelAxes } from './model-axes';
 import { partBounds } from './model-bounds';
-import { scrollModelCamera, surfaceScrollScale } from './model-scroll';
+import {
+  recoverScrollClearance,
+  scrollModelCamera,
+  scrollSurfaceClearance,
+  scrollTravelScale,
+  wheelEasingMs,
+  wheelScrollGain,
+} from './model-scroll';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -25,8 +33,6 @@ import {
   selectionKey,
   type SelectedPart,
 } from '../../shared/view';
-import { Icon } from '../Icon';
-import Select from '../Select';
 import { canDownloadArtifact, downloadArtifact } from '../backend';
 import { repaintGlb, type GlbPaint } from './glb-edits';
 import { buildPose, type Joint, type JointHandle } from './model-joints';
@@ -54,6 +60,7 @@ type ModelViewState = {
   near: number;
   far: number;
   axes: ModelAxesPlacement;
+  navigation: ModelNavigation;
   isolatedPart?: PartReference;
   parts: (PartReference & { target: Target; localPoint: T.Vector3 })[];
   partCount: number;
@@ -138,8 +145,6 @@ function ModelScene({
   const [error, setError] = useState('');
   const [emptyScene, setEmptyScene] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [viewPreset, setViewPreset] = useState<ModelViewPreset>();
-  const [isolated, setIsolated] = useState(false);
   useLayoutEffect(() => {
     callbacks.current = { onSelect, onDeselect, onShareSelection, onSaveCopy, onContext, onReady };
   }, [onContext, onSelect, onDeselect, onShareSelection, onSaveCopy, onReady]);
@@ -187,6 +192,7 @@ function ModelScene({
     orbit.enableDamping = false;
     const axes = createModelAxes(renderer.domElement);
     let axesPlacement: ModelAxesPlacement = 'off';
+    let navigation: ModelNavigation = { scrollSpeed: 1, rotationMode: 'auto' };
     const render = () => {
       renderer.render(scene, camera);
       axes.draw(axesPlacement, camera, radius);
@@ -196,8 +202,6 @@ function ModelScene({
     let radius = 1;
     let lookOrigin: T.Vector3 | undefined;
     const lookOffset = new T.Vector3();
-    const cameraDirection = new T.Vector3();
-    let currentPreset: ModelViewPreset | undefined;
     orbit.addEventListener('change', () => {
       if (lookOrigin) {
         // Keep the rotation from OrbitControls and cancel the camera's translation.
@@ -205,14 +209,6 @@ function ModelScene({
         orbit.target.add(lookOffset);
         camera.position.copy(lookOrigin);
         camera.updateMatrixWorld();
-      }
-      cameraDirection.copy(camera.position).sub(orbit.target).normalize();
-      const preset = modelViewPresets.find(
-        (direction) => modelViewDirections[direction].dot(cameraDirection) > 1 - 1e-8,
-      );
-      if (currentPreset !== preset) {
-        currentPreset = preset;
-        setViewPreset(preset);
       }
       render();
     });
@@ -341,6 +337,7 @@ function ModelScene({
     const observer = new ResizeObserver(resize);
     observer.observe(host);
     function placeCamera(target: T.Vector3, distance: number) {
+      stopScroll();
       lookOrigin = undefined;
       const direction = camera.position.clone().sub(orbit.target).normalize();
       if (!direction.lengthSq()) camera.getWorldDirection(direction).negate();
@@ -357,6 +354,7 @@ function ModelScene({
       placeCamera(target, distance * 1.2);
     }
     function setViewAngle(preset: ModelViewPreset) {
+      stopScroll();
       lookOrigin = undefined;
       const distance = camera.position.distanceTo(orbit.target);
       camera.position.copy(modelViewDirections[preset]).multiplyScalar(distance).add(orbit.target);
@@ -426,7 +424,6 @@ function ModelScene({
     function setIsolatedPart(object?: Drawable) {
       if (isolatedObject === object) return;
       isolatedObject = object;
-      setIsolated(Boolean(object));
       for (const [mesh, layers] of authoredLayers) {
         // Layer masks let an isolated child render without its drawable parent.
         mesh.layers.mask = !object || mesh === object ? layers : 0;
@@ -439,6 +436,7 @@ function ModelScene({
         near: camera.near,
         far: camera.far,
         axes: axesPlacement,
+        navigation,
         isolatedPart: isolatedObject && {
           name: partName(isolatedObject),
           stableId: stablePartId(isolatedObject),
@@ -459,6 +457,7 @@ function ModelScene({
       camera.far = Math.max(camera.far, previous.far);
       camera.updateProjectionMatrix();
       axesPlacement = previous.axes;
+      navigation = previous.navigation;
       orbit.update();
 
       for (const part of previous.parts) {
@@ -709,31 +708,94 @@ function ModelScene({
         .find(({ object }) => isVisible(object));
     }
     const wheelRay = new T.Raycaster();
+    const wheelCursor = new T.Vector2();
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let scrollFrame = 0;
+    let pendingScroll = 0;
+    let remainingScrollMs = 0;
+    let previousScrollFrame: number | undefined;
+    let surfaceClearance = 1;
+    let previousSurfaceCheck = -Infinity;
+
+    function stopScroll() {
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = pendingScroll = remainingScrollMs = 0;
+      previousScrollFrame = undefined;
+      surfaceClearance = 1;
+      previousSurfaceCheck = -Infinity;
+    }
+
+    function advanceScroll(timestamp: number) {
+      scrollFrame = 0;
+      const elapsed = timestamp - (previousScrollFrame ?? timestamp - 1000 / 60);
+      previousScrollFrame = timestamp;
+      const range = radius * 0.12;
+      const share = remainingScrollMs > elapsed ? 1 - (1 - elapsed / remainingScrollMs) ** 2 : 1;
+      const travel = Math.sign(pendingScroll) * Math.min(Math.abs(pendingScroll * share), range);
+      pendingScroll -= travel;
+      remainingScrollMs = Math.max(0, remainingScrollMs - elapsed);
+
+      wheelRay.setFromCamera(wheelCursor, camera);
+      wheelRay.far = range + Math.abs(travel);
+      if (travel < 0) wheelRay.ray.direction.negate();
+      // Sweep ahead once, then recompute the wall distance as each short step is applied.
+      const hits = wheelRay
+        .intersectObjects(surfaces, false)
+        .filter(({ object }) => isVisible(object));
+      const steps = Math.max(1, Math.ceil(Math.abs(travel) / (range / 6)));
+      let moved = 0;
+      let nextHit = 0;
+      surfaceClearance = recoverScrollClearance(surfaceClearance, timestamp - previousSurfaceCheck);
+      previousSurfaceCheck = timestamp;
+      for (let step = 0; step < steps; step++) {
+        while (nextHit < hits.length && hits[nextHit].distance < moved) nextHit++;
+        const hit = hits[nextHit];
+        if (hit)
+          surfaceClearance = Math.min(
+            surfaceClearance,
+            scrollSurfaceClearance(hit.distance - moved, range),
+          );
+        const outside = surfaces.length ? box.distanceToPoint(camera.position) : 0;
+        const wasInside = surfaces.length > 0 && outside === 0;
+        const scale = scrollTravelScale(surfaceClearance, outside, range / 2);
+        const distance = (Math.abs(travel) / steps) * scale;
+        scrollModelCamera(camera, orbit.target, wheelRay.ray.direction, distance);
+        moved += distance;
+        if (wasInside && !box.containsPoint(camera.position)) {
+          // Restore an exterior orbit distance without changing the viewing direction.
+          camera.getWorldDirection(orbit.target);
+          orbit.target.multiplyScalar(camera.position.distanceTo(center)).add(camera.position);
+        }
+      }
+      if (!orbit.update()) render();
+      if (pendingScroll) scrollFrame = requestAnimationFrame(advanceScroll);
+      else {
+        previousScrollFrame = undefined;
+        remainingScrollMs = 0;
+      }
+    }
+
     function scrollCamera(event: WheelEvent) {
       if (!orbit.enabled || !orbit.enableZoom || activePointer !== undefined) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       const rect = canvas.getBoundingClientRect();
       const pixelsPerUnit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
-      let travel = -event.deltaY * pixelsPerUnit * radius * 0.00104;
-      if (!travel || !rect.width || !rect.height) return;
-      wheelRay.setFromCamera(pointerNdc(event.clientX, event.clientY, rect), camera);
-      // Probe only the short distance ahead in the actual direction of travel.
-      wheelRay.far = radius * 0.12;
-      if (travel < 0) wheelRay.ray.direction.negate();
-      const hit = wheelRay
-        .intersectObjects(surfaces, false)
-        .find(({ object }) => isVisible(object));
-      if (travel < 0) wheelRay.ray.direction.negate();
-      if (hit) travel *= surfaceScrollScale(hit.distance, wheelRay.far);
-      const wasInside = surfaces.length > 0 && box.containsPoint(camera.position);
-      scrollModelCamera(camera, orbit.target, wheelRay.ray.direction, travel);
-      if (wasInside && !box.containsPoint(camera.position)) {
-        // Restore an exterior orbit distance without changing the viewing direction.
-        camera.getWorldDirection(orbit.target);
-        orbit.target.multiplyScalar(camera.position.distanceTo(center)).add(camera.position);
+      const pixels = -event.deltaY * pixelsPerUnit;
+      if (!pixels || !Number.isFinite(pixels) || !rect.width || !rect.height || !meshes.length)
+        return;
+      const travel = pixels * radius * wheelScrollGain * navigation.scrollSpeed;
+      if (pendingScroll * travel < 0) {
+        pendingScroll = 0;
+        remainingScrollMs = 0;
       }
-      if (!orbit.update()) render();
+      pendingScroll = T.MathUtils.clamp(pendingScroll + travel, -3 * radius, 3 * radius);
+      const duration = reducedMotion.matches
+        ? 0
+        : wheelEasingMs * Math.min(1, Math.abs(pixels) / 100);
+      remainingScrollMs = Math.max(remainingScrollMs, duration);
+      wheelCursor.copy(pointerNdc(event.clientX, event.clientY, rect));
+      if (!scrollFrame) scrollFrame = requestAnimationFrame(advanceScroll);
     }
     const pointerDown = (e: PointerEvent) => {
       canvas.setAttribute('data-pointer-focus', '');
@@ -742,16 +804,18 @@ function ModelScene({
         dragged = true;
       }
       if (!e.isPrimary || e.button !== 0 || activePointer !== undefined) return;
+      stopScroll();
       cancelAnimationFrame(hoverFrame);
       activePointer = e.pointerId;
       dragged = false;
       down.set(e.clientX, e.clientY);
+      const { rotationMode } = navigation;
       if (
         !e.shiftKey &&
         !e.ctrlKey &&
         !e.metaKey &&
-        surfaces.length &&
-        box.containsPoint(camera.position)
+        (rotationMode === 'pivot' ||
+          (rotationMode === 'auto' && surfaces.length > 0 && box.containsPoint(camera.position)))
       ) {
         lookOrigin = camera.position.clone();
       }
@@ -894,6 +958,7 @@ function ModelScene({
       callbacks.current.onContext?.({
         kind: 'model',
         axes: axesPlacement,
+        navigation,
         ...(pointed &&
           isVisible(pointed.highlight.target.object) && { highlightedPart: pointed.id }),
         ...(isolatedObject && { isolatedPart: isolatedObject.userData.viewerId }),
@@ -950,7 +1015,7 @@ function ModelScene({
     }
     const addRoot = (object: T.Object3D, parser?: GLTFParser, authoredJoints?: Joint[]) => {
       if (abort.signal.aborted) {
-        dispose(object);
+        disposeModel(object);
         return;
       }
       let vertices = 0;
@@ -979,7 +1044,7 @@ function ModelScene({
         }
       });
       if (!meshes.length || meshes.length > 2000 || vertices > 6_000_000) {
-        dispose(object);
+        disposeModel(object);
         throw new Error('Model is empty or exceeds the 2,000 part or 6 million vertex limit.');
       }
       if (authoredJoints?.length) {
@@ -993,7 +1058,7 @@ function ModelScene({
       }
       box.setFromObject(object);
       if (box.isEmpty() || !Number.isFinite(box.min.length() + box.max.length())) {
-        dispose(object);
+        disposeModel(object);
         throw new Error('Model contains invalid coordinates.');
       }
       box.getCenter(center);
@@ -1014,7 +1079,7 @@ function ModelScene({
             }
       scene.add(object);
       const description = ['Press 0 for perspective, 1 through 6 for axis views, or Home to fit.'];
-      let shortcuts = '0 1 2 3 4 5 6 Home';
+      let shortcuts = '0 1 2 3 4 5 6 Home Escape';
       if (surfaces.length) description.push('Hold Option or Alt to pick a face.');
       if (pose?.read().some(({ min, max }) => min < max)) {
         description.push(
@@ -1036,7 +1101,15 @@ function ModelScene({
       changeModelView.current = (action) => {
         if (activePointer !== undefined)
           throw new Error('Finish the drag before changing the view.');
+        stopScroll();
         switch (action.kind) {
+          case 'set_model_navigation': {
+            const { scrollSpeed = navigation.scrollSpeed, rotationMode = navigation.rotationMode } =
+              action;
+            navigation = { scrollSpeed, rotationMode };
+            publishContext();
+            return `Scroll-to-zoom speed is ${scrollSpeed}×. Drag rotation mode is ${rotationMode}.`;
+          }
           case 'fit_model':
             fit();
             return 'Fit the whole model.';
@@ -1246,6 +1319,9 @@ function ModelScene({
           lastTap = undefined;
           clearSelection();
           publishSelection();
+        } else if (isolatedObject && activePointer === undefined) {
+          const message = changeModelView.current?.({ kind: 'show_model_parts' });
+          if (message && announcement.current) announcement.current.textContent = message;
         }
         return;
       }
@@ -1284,6 +1360,7 @@ function ModelScene({
     host.addEventListener('keydown', key);
     resize();
     return () => {
+      stopScroll();
       cancelAnimationFrame(hoverFrame);
       finishPointer();
       abort.abort();
@@ -1327,7 +1404,7 @@ function ModelScene({
       canvas.removeEventListener('lostpointercapture', pointerCancel);
       canvas.removeEventListener('pointerup', pointerUp);
       host.removeEventListener('keydown', key);
-      dispose(scene);
+      disposeModel(scene);
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();
@@ -1377,78 +1454,8 @@ function ModelScene({
       }
     })();
   }, [command, loading, onCommandResult]);
-  function updateView(action: ModelViewAction) {
-    if (!announcement.current || !changeModelView.current) return;
-    try {
-      announcement.current.textContent = changeModelView.current(action);
-    } catch (error) {
-      announcement.current.textContent = (error as Error).message;
-    }
-  }
-  const viewUnavailable = loading || Boolean(error) || emptyScene;
   return (
     <div className="model-view" aria-busy={loading}>
-      <div className="model-view-controls" role="group" aria-label="3D view controls">
-        <Select
-          aria-label="View"
-          value={viewPreset ?? ''}
-          disabled={viewUnavailable}
-          onChange={(event) =>
-            updateView({
-              kind: 'set_model_view',
-              view: event.currentTarget.value as ModelViewPreset,
-            })
-          }
-        >
-          <option value="" disabled>
-            View
-          </option>
-          {modelViewPresets.map((preset) => (
-            <option key={preset} value={preset}>
-              {preset[0].toUpperCase() + preset.slice(1)}
-            </option>
-          ))}
-        </Select>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Zoom out"
-          title="Zoom out"
-          disabled={viewUnavailable}
-          onClick={() => updateView({ kind: 'zoom_model', direction: 'out' })}
-        >
-          <Icon name="minus" />
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Zoom in"
-          title="Zoom in"
-          disabled={viewUnavailable}
-          onClick={() => updateView({ kind: 'zoom_model', direction: 'in' })}
-        >
-          <Icon name="plus" />
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Fit model"
-          title="Fit model"
-          disabled={viewUnavailable}
-          onClick={() => updateView({ kind: 'fit_model' })}
-        >
-          <Icon name="fit" />
-        </button>
-        {isolated && (
-          <button
-            type="button"
-            aria-label="Show all parts"
-            onClick={() => updateView({ kind: 'show_model_parts' })}
-          >
-            Show all
-          </button>
-        )}
-      </div>
       <div className="model-canvas" ref={mount} hidden={!!error || emptyScene} />
       <div className="model-announcement" ref={announcement} role="status" />
       {loading && (
@@ -1464,22 +1471,4 @@ function ModelScene({
       )}
     </div>
   );
-}
-
-function dispose(root: T.Object3D) {
-  root.traverse((object) => {
-    const drawable = object as T.Mesh;
-    drawable.geometry?.dispose();
-    if (drawable.material)
-      for (const material of Array.isArray(drawable.material)
-        ? drawable.material
-        : [drawable.material]) {
-        for (const value of Object.values(material))
-          if (value instanceof T.Texture) {
-            if (value.image instanceof ImageBitmap) value.image.close();
-            value.dispose();
-          }
-        material.dispose();
-      }
-  });
 }

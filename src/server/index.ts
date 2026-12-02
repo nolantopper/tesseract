@@ -9,9 +9,12 @@ import { createMcpServer } from './mcp.js';
 const { values } = parseArgs({
   options: {
     root: { type: 'string', multiple: true },
+    'write-file': { type: 'string', multiple: true },
   },
 });
-const store = new ArtifactStore(await FileAccess.create(values.root ?? [process.cwd()]));
+const store = new ArtifactStore(
+  await FileAccess.create(values.root ?? [process.cwd()], values['write-file']),
+);
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = resolve(here, import.meta.url.endsWith('.ts') ? '../../dist' : '..');
 const mcp = createMcpServer(store, resolve(dist, 'embedded/index.html'));

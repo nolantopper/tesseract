@@ -4,7 +4,7 @@ import type { Artifact } from '../shared/types';
 import { previewViewAction, type ViewAction, type ViewSnapshot } from '../shared/view';
 import {
   canDownloadArtifact,
-  canSaveHostFile,
+  canSaveFile,
   downloadArtifact,
   encodeBytes,
   openPath,
@@ -126,10 +126,11 @@ function readPanel(panel: LivePanel, includeImage?: boolean) {
         artifact.format.id === 'step' && artifact.size <= 8 * 1024 * 1024 && canDownloadArtifact(),
       byteEdits: canStage && artifact.size <= 64 * 1024 * 1024,
       replace: canStage,
-      canSave: draft?.canSave ?? canSaveHostFile(artifact),
+      canSave: draft?.canSave ?? canSaveFile(artifact),
       canCopy: draft?.canCopy ?? canDownloadArtifact(),
       draft: draft?.status,
       ...(draft?.autoSave && { autoSave: true }),
+      ...(draft?.saveError && { saveError: draft.saveError }),
       ...(panel.edits.hasTextDraft() && { textDraft: 'unsaved' }),
     },
   };
@@ -206,7 +207,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_read_view',
       description:
-        'Read the file, selection, and viewer state in this open Tesseract tab. Optionally capture the current model or camera frame.',
+        'Read the file, selection, and viewer state in this open Tesseract tab. Check editing.canSave, editing.draft, and editing.saveError after staging an edit. Optionally capture the current model or camera frame.',
       inputSchema: z.toJSONSchema(readInput),
       annotations: { readOnlyHint: true },
       execute(input) {
@@ -250,7 +251,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_change_view',
       description:
-        'Change this open Tesseract preview. Use fit_model, zoom_model, orbit_model, pan_model, or set_model_view for the 3D camera. Use focus_model_part or isolate_model_part with an objectId from context.objects, and show_model_parts to end isolation. Use set_model_axes with placement corner, origin, or off. Point at a part or face with highlight_part and dismiss with clear_highlight. Use image_view for zoom, pan, page, or frame. Use text_view to find text, jump to a line, or wrap. Use table_view to page, sort, filter, or select rows and columns. Use array_view to choose a dataset or decoded value range. Use map_view to zoom, pan, fit, or focus a feature. Use ml_view to choose a graph, section, filter, page, or item. Use container_view to filter entries, or open or navigate entries in the live tab. Use binary_view to display up to 512 bytes at an offset. Use playback to play, pause, seek, set or clear a range, or loop audio, video, and recordings. Use volume for audio or video, and step for supported video frames or decoded ROS messages. For all recording topics use mcap_view with layout.allTopics set to true. These changes apply to the preview.',
+        'Change this open Tesseract preview. Use fit_model, zoom_model, orbit_model, pan_model, or set_model_view for the 3D camera. Use focus_model_part or isolate_model_part with an objectId from context.objects, and show_model_parts to end isolation. Use set_model_navigation to set scroll-to-zoom speed or choose auto, pivot only, or orbit only for drag rotation. Read context.navigation for the current settings. Use set_model_axes with placement corner, origin, or off. Point at a part or face with highlight_part and dismiss with clear_highlight. Use image_view for zoom, pan, page, or frame. Use text_view to find text, jump to a line, or wrap. Use table_view to page, sort, filter, or select rows and columns. Use array_view to choose a dataset or decoded value range. Use map_view to zoom, pan, fit, or focus a feature. Use ml_view to choose a graph, section, filter, page, or item. Use container_view to filter entries, or open or navigate entries in the live tab. Use binary_view to display up to 512 bytes at an offset. Use playback to play, pause, seek, set or clear a range, or loop audio, video, and recordings. Use volume for audio or video, and step for supported video frames or decoded ROS messages. For all recording topics use mcap_view with layout.allTopics set to true. These changes apply to the preview.',
       inputSchema: z.toJSONSchema(changeInput),
       annotations: { readOnlyHint: false },
       execute(input, options) {
@@ -451,7 +452,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_stage_file_replacement',
       description:
-        'Edit the open file when no built-in action fits. Use a script, library, or editor to make a same-format working copy, then pass its path in a configured workspace folder or small base64 bytes. Read the open file ID and revision with tesseract_read_view. The original tab previews the result and autosaves when writable. Set previewOnly to review first.',
+        'Edit the open file in the original tab. Use a same-format working copy in a configured workspace folder or pass small base64 bytes. Read the open file ID and revision with tesseract_read_view. Writable tabs autosave when the preview loads. If canSave is false or the view reports saveError, explain what happened and ask what to do. Set previewOnly to review first.',
       inputSchema: z.toJSONSchema(stageReplacementInput),
       annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {

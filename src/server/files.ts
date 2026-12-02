@@ -8,8 +8,11 @@ function containsPath(root: string, target: string) {
 }
 
 export class FileAccess {
-  constructor(readonly roots: string[]) {}
-  static async create(roots: string[]) {
+  constructor(
+    readonly roots: string[],
+    readonly writableFiles = new Set<string>(),
+  ) {}
+  static async create(roots: string[], writableFiles: string[] = []) {
     if (!roots.length) throw new Error('At least one workspace folder is required.');
     const directories = await Promise.all(
       roots.map(async (root) => {
@@ -19,7 +22,12 @@ export class FileAccess {
         return resolved;
       }),
     );
-    return new FileAccess(directories);
+    const files = writableFiles.map((file) => {
+      if (!path.isAbsolute(file)) throw new Error('Writable files require absolute paths.');
+      // Keep the configured canonical path even if the file is moved or deleted.
+      return path.normalize(file);
+    });
+    return new FileAccess(directories, new Set(files));
   }
   private async resolve(input: string, kind: 'File' | 'Folder') {
     const roots = path.isAbsolute(input) ? this.roots.slice(0, 1) : this.roots;
@@ -32,7 +40,10 @@ export class FileAccess {
         missingError ??= error;
       });
       if (resolved === undefined) continue;
-      if (!this.roots.some((root) => containsPath(root, resolved)))
+      if (
+        !(candidate === resolved && this.writableFiles.has(resolved)) &&
+        !this.roots.some((root) => containsPath(root, resolved))
+      )
         throw new Error(`${kind} is outside the configured workspace roots.`);
       return resolved;
     }
@@ -40,6 +51,11 @@ export class FileAccess {
   }
   async directory(input: string) {
     const resolved = await this.resolve(input, 'Folder');
+    if (
+      this.writableFiles.has(resolved) &&
+      !this.roots.some((root) => containsPath(root, resolved))
+    )
+      return;
     const info = await pathStat(resolved);
     if (!info.isDirectory()) return;
     const entries: { name: string; path: string; directory: boolean }[] = [];

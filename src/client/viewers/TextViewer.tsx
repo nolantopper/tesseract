@@ -6,10 +6,9 @@ import {
   HostFileConflictError,
   readBytes,
 } from '../backend';
-import { SaveStatus } from '../SaveStatus';
 import { decodeTextSource, encodeTextSource, modelSourceRoot, textLimit } from '../text-source';
 import { editableModelXml } from './model-xml-edits';
-import { ReadonlyTextPreview, TextViewControls, useTextView } from './TextViewControls';
+import { ReadonlyTextPreview, useTextView } from './TextPreview';
 
 const autosaveDelay = 700;
 
@@ -31,7 +30,6 @@ function TextEditor({
   const [error, setError] = useState<{ message: string; conflict?: boolean; invalid?: boolean }>();
   const [saving, setSaving] = useState(false);
   const [composing, setComposing] = useState(false);
-  const [hasSaved, setHasSaved] = useState(false);
   const latest = useRef(source.text);
   const written = useRef(source.text);
   const operation = useRef<{ controller: AbortController; result: Promise<boolean> }>(undefined);
@@ -70,7 +68,6 @@ function TextEditor({
         if (signal.aborted) return false;
         written.current = snapshot;
         setSaved(snapshot);
-        setHasSaved(true);
         setDirty(latest.current !== snapshot);
         return true;
       } catch (error) {
@@ -126,7 +123,6 @@ function TextEditor({
 
   return (
     <div className="text-view text-view-editable">
-      <TextViewControls {...textView} />
       <textarea
         ref={textView.preview}
         className="raw-preview text-editor"
@@ -159,8 +155,8 @@ function TextEditor({
           }
         }}
       />
-      {error ? (
-        <div className="draft-controls">
+      {error && (
+        <div className="text-save-error">
           <span role="alert">{error.message}</span>
           {dirty && !error.conflict && !error.invalid && (
             <button type="button" disabled={editor.busy} onClick={() => void save()}>
@@ -184,10 +180,6 @@ function TextEditor({
             {dirty ? 'Revert unsaved changes' : 'Dismiss'}
           </button>
         </div>
-      ) : (
-        <SaveStatus
-          state={saving ? 'saving' : dirty ? 'pending' : hasSaved ? 'saved' : undefined}
-        />
       )}
     </div>
   );

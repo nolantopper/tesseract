@@ -148,6 +148,14 @@ export function ArrayView({
 
   return (
     <div className="text-view">
+      {error && (
+        <p className="preview-note" role="status">
+          {error}
+        </p>
+      )}
+      <pre className="raw-preview" tabIndex={0} aria-label="Data preview">
+        {data}
+      </pre>
       {current && (
         <form
           className="structured-controls array-controls"
@@ -211,14 +219,6 @@ export function ArrayView({
           )}
         </form>
       )}
-      {error && (
-        <p className="preview-note" role="status">
-          {error}
-        </p>
-      )}
-      <pre className="raw-preview" tabIndex={0} aria-label="Data preview">
-        {data}
-      </pre>
     </div>
   );
 }

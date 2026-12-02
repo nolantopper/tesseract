@@ -33,7 +33,7 @@ To update, unzip the new download and replace the old `tesseract` folder at the 
 
 Double-click a part, row, map feature, or supported preview to share it with Codex. For recordings, double-click a frame, graph point, or message in a topic pane to share its timestamp. If the host offers **Copy reference**, you can paste that reference into chat.
 
-- **3D models.** Drag to orbit, right-drag to pan, and scroll toward the cursor on mesh models. At close range, left-drag turns the camera in place. Use **Home** to fit the model again. You can also ask Codex to zoom in or out, fit the whole model, or focus on a named part. Point clouds use the Codex accent color and stay 3 px wide as you zoom.
+- **3D models.** Drag to orbit, right-drag to pan, and scroll toward the cursor on mesh models. Inside a mesh, left-drag turns the camera in place by default. Use **Home** to fit the model again. You can also ask Codex to zoom in or out, fit the whole model, or focus on a named part. Point clouds use the Codex accent color and stay 3 px wide as you zoom.
 - **Shared parts.** In `bench-vise.glb`, Shift-click to build a selection, then double-click a selected part to share the group. Shared parts get a translucent highlight. Double-click a shared part again or remove its context in Codex to clear the highlight.
 - **MCAP recordings.** Open `robot.mcap` and choose a topic to see a graph or sampled messages. On supported recordings, Codex can arrange camera, graph, and message panes with a shared playhead.
 - **ZIPs and folders.** Use the breadcrumbs or arrow keys to navigate. Search ZIP entries by path and preview them without extracting the archive.
@@ -46,19 +46,19 @@ Double-click a part, row, map feature, or supported preview to share it with Cod
 
 Open the file in a writable Tesseract tab in Codex. Type directly in a text preview, or select the item you want to change and describe the edit in chat. Text saves after a short pause. Most chat edits save once the updated preview loads.
 
-For common edits, Codex uses shared fast commands. Ask it to **transform** a model, **rename** a part, feature, topic, or entry, **set a value** in a table or array, **trim** media or a recording, or **replace an entry** in an archive. Codex can also **recolor** a model part or **replace text**. The open file determines which fast edits are available.
+Codex defaults to file replacement for agent edits. It makes a working copy in the same format and previews the result in the original Tesseract tab. Writable tabs save the replacement over the original after the preview loads. Read-only tabs hold it as a draft. During model edits, Tesseract keeps the camera and restores the selection when it can match the edited part or face. Replacement drafts for archive entries resolve companion files inside the original archive.
 
-When no built-in edit fits, Codex can use a script, library, or editor to create a working copy in the same format. Tesseract previews the replacement in the open tab and saves it over the original when the tab is writable. During model edits, the previous scene stays visible while the new one loads. Tesseract keeps the camera and restores the selection when it can match the edited part or face. Replacement drafts for archive entries resolve companion files inside the original archive.
+You can also ask Codex to use a shared fast edit. The open file determines which fast commands are available, including **transform**, **rename**, **recolor**, **replace text**, **set a value**, **trim**, and **replace an archive entry**.
 
 Ask Codex to edit a URDF or MuJoCo model in Tesseract. To type the changes yourself, ask Codex to open the file as XML in Tesseract. Well-formed XML autosaves to the original file. Source editing supports UTF-8 files up to 256 KiB with consistent line endings. Use **Preview model** to see the updated scene.
 
-Say “show me a draft before saving” to review the edit. Use **Save**, **Save copy**, or **Discard** where available. If the file changes on disk during an edit, Tesseract keeps your draft so you can save a copy.
+Say “show me a draft before saving” to review the edit. You can ask Codex to save, export a copy, or discard the draft. If autosave fails or the original is read-only, Codex reports it in chat and lets you decide what to do with the preview.
 
-Saving to the original requires a writable Codex file resource and supports up to 64 MiB. Some edits have smaller limits or require a specific file layout. In a read-only preview, use **Save copy** when the host supports downloads. Codex may open some image and media files in its built-in viewer.
+Saving to a writable Codex file resource supports up to 64 MiB. Individually configured text files support edits up to 256 KiB. Some edits require a specific file layout. Exporting a copy from a read-only preview requires host download support. Codex may open some image and media files in its built-in viewer.
 
 ## Formats, preview controls, and fast edits
 
-Preview controls leave the file on disk untouched. The fast edits below use the open file’s existing writer. Use a [same-format replacement](#edit-the-open-file) whenever the listed fast edits do not cover the change.
+Use the preview directly or ask Codex to change the view. View commands leave the file on disk untouched. The optional fast edits below use the open file’s existing writer. Codex uses [same-format replacement](#edit-the-open-file) by default.
 
 | File type                              | Preview controls                                                                                                        | Shared fast edits                                                                                                                   |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -102,13 +102,13 @@ For codecs the host cannot play, a local FFmpeg installation can convert the fir
 
 The CAD importers show static geometry with supported materials. Rhino surfaces need stored render meshes. DXF previews cover common ASCII drawing entities grouped by layer. 3MF supports single-model packages. The Photoshop viewer displays stored composites and layer bitmaps. DICOM previews uncompressed frames and shares frame descriptions with chat. ONNX and TFLite expose operator connections in the inspection table, and Safetensors and GGUF expose metadata without loading tensor weights. Shapefile companions and detached NRRD data resolve within the containing folder or archive.
 
-Use **View**, **Zoom in**, **Zoom out**, and **Fit model** above the 3D preview. In a focused preview, press **0** for perspective, **1** for front, **2** for right, **3** for back, **4** for left, **5** for top, or **6** for bottom. **Home** fits the model. Ask Codex to orbit, pan, focus on a part, or isolate it and then show all visible parts again. These controls change the preview. Ask Codex to show the X, Y, and Z axes in the top-right corner or at the model origin, or to hide them again.
+In a focused 3D preview, press **0** for perspective, **1** for front, **2** for right, **3** for back, **4** for left, **5** for top, or **6** for bottom. **Home** fits the model. **Escape** clears the selection or shows all parts after isolation. Ask Codex to orbit, pan, focus on a part, or isolate it and then show all visible parts again. These controls change the preview. Ask Codex to show the X, Y, and Z axes in the top-right corner or at the model origin, or to hide them again. In chat, ask Codex to change the scroll-to-zoom speed or choose how dragging turns the camera. “Pivot only” turns in place everywhere, “orbit only” circles the target everywhere, and “auto” pivots inside a mesh and orbits outside. The default is 1× speed and auto mode. These settings apply to the open preview.
 
 Option-click (Alt-click on Windows or Linux) selects a face in a mesh. Shift-Option-click (Shift-Alt-click) a second face and ask Codex for the shortest distance between them. Codex reports the measurement in chat using the current pose and displayed mesh. Option-double-click adds or removes a face from chat. Shared context includes the parent part, face index, hit coordinates, and surface normal.
 
 Drag a movable link to pose hinge and slide joints in URDF, SDF link trees, and MuJoCo models. Drag the background to orbit. On the focused viewport, press Page Up or Page Down to choose a joint, use the arrow keys to move it, and press R to reset the pose. Chat can read the pose and move a joint with `set_joint`, in radians or meters, while the model is shared. Limits come from the file. Unbounded joints have a finite preview range. Simulation previews are kinematic, without physics, controllers, or plugins.
 
-USD image textures use material colors and animations use their initial pose. Robot mesh imports preserve geometry and colors. Linked mesh image textures are omitted. Xacro and procedural MuJoCo models require preprocessing. Unsupported SDF placement frames, merged includes, scoped frames, and heightmaps report a specific error. Tesseract recognizes MuJoCo `.xml` scenes by the `<mujoco>` root. Ordinary XML keeps its Codex editor.
+USDZ previews load embedded PNG and JPEG textures for supported materials. USD animations use their initial pose. Robot mesh imports preserve geometry and colors. Linked mesh image textures are omitted. Xacro and procedural MuJoCo models require preprocessing. Unsupported SDF placement frames, merged includes, scoped frames, and heightmaps report a specific error. Tesseract recognizes MuJoCo `.xml` scenes by the `<mujoco>` root. Ordinary XML keeps its Codex editor.
 
 ## Workspace access
 
@@ -122,6 +122,15 @@ codex plugin add tesseract@tesseract-local
 On Windows, use `.\runtime\node.exe` and a Windows project path.
 
 Pass multiple folder paths to give Tesseract access to more than one folder. Tesseract looks for relative paths in the supplied order, followed by the bundled samples. Use an absolute path to choose a specific file if several folders contain the same name. A workspace preview can reopen from its original path after Tesseract restarts, provided the file is still in a configured folder.
+
+To let the agent open a text file directly in Tesseract’s autosaving editor, pass its absolute path with `--write-file` when configuring the plugin. You can repeat the option for other files and include any folders you want available for browsing in the same command.
+
+```sh
+./runtime/node scripts/configure-plugin.mjs --write-file "/path/to/example.html"
+codex plugin add tesseract@tesseract-local
+```
+
+After reopening Codex, ask the agent to open the file for editing in Tesseract. This grants access to the specified UTF-8 file up to 256 KiB. If the file changes on disk before a save, the editor keeps your draft and reports the conflict.
 
 ## Develop
 

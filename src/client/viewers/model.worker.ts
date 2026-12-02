@@ -21,6 +21,7 @@ import { editUsdPrim, listUsdMaterials, type UsdEdit } from './usd-edits';
 import { usdSolidInput } from './usd-solid';
 import { parseSimulation } from './simulation';
 import { objectFromParts, partsFromObject, disposeModel, type Part } from './model-parts';
+import type { ModelImage } from './model-textures';
 import type { Joint } from './model-joints';
 import { editStep, type StepEdit } from './step-edits';
 import { exportStepMesh, type StepMeshExport } from './step-mesh';
@@ -134,6 +135,7 @@ self.onmessage = async (
       parts.push(part);
       return part;
     };
+    let modelImages: Map<string, ModelImage> | undefined;
     if (['usd', 'usda', 'usdc', 'usdz', 'urdf', 'sdf', 'mjcf'].includes(format)) {
       const loadAsset = (path: string): Promise<ArrayBuffer> => request('asset', { path });
       const loadMesh = async (
@@ -166,6 +168,7 @@ self.onmessage = async (
           return;
         }
         parts.push(...partsFromObject(parsed.object));
+        if ('images' in parsed) modelImages = parsed.images;
       } finally {
         disposeModel(parsed.object);
       }
@@ -277,7 +280,19 @@ self.onmessage = async (
           transfer.push(attribute.array.buffer as ArrayBuffer);
         if (part.index) transfer.push(part.index.buffer as ArrayBuffer);
       }
-    self.postMessage({ parts, joints }, { transfer });
+    const images = new Map<string, ModelImage>();
+    if (modelImages?.size) {
+      for (const part of parts)
+        for (const material of part.materials ?? [])
+          for (const map of Object.values(material.maps ?? {})) {
+            const image = modelImages.get(map.image);
+            if (image && !images.has(map.image)) {
+              images.set(map.image, image);
+              transfer.push(image.data);
+            }
+          }
+    }
+    self.postMessage({ parts, joints, images }, { transfer });
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : 'Malformed model.' });
   }

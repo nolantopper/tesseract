@@ -27,6 +27,11 @@ const localFiles = new Map<string, File>();
 const previewLimit = hostPreviewLimit;
 const byteResponse = z.object({ data: z.string() });
 const pickerResponse = z.object({ picker: z.literal(true) });
+const openResponse = artifactResponse.extend({ editText: z.literal(true).optional() });
+const workspaceTextSaveResponse = z.union([
+  artifactResponse,
+  z.object({ conflict: z.literal(true) }),
+]);
 const MAX_PARSER_BYTES = 16 * 1024 * 1024;
 const parserResponse = byteResponse.extend({ total: z.number().int().positive() });
 const bundledBytes = new Map<string, ArrayBuffer>();
@@ -45,6 +50,7 @@ let bridge: App | undefined;
 let displayMode: McpUiDisplayMode = 'inline';
 let modelContext: ModelContext | undefined;
 let pendingHostFile: AbortController | undefined;
+let editableTextPath: string | undefined;
 let reloadHostFile:
   | ((saved?: {
       file?: File;
@@ -67,12 +73,6 @@ let hostFile:
 let hostWatch:
   { uri: string; supported: Promise<boolean>; subscribed: boolean; changed: boolean } | undefined;
 export const artifactChangedEvent = 'tesseract-artifact-changed';
-export const fileSaveEvent = 'tesseract-file-save';
-type FileSavePhase = { state: 'saving' | 'saved' } | { state: 'error'; message: string };
-export type FileSaveStatus = {
-  artifact: Artifact;
-  operation: symbol;
-} & FileSavePhase;
 
 function stopWatchingHostFile() {
   const watch = hostWatch;
@@ -121,6 +121,7 @@ function offersIndexedTextEditing(artifact: Artifact) {
 }
 export function cancelHostFile() {
   pendingHostFile?.abort();
+  editableTextPath = undefined;
   reloadHostFile = undefined;
   hostFile = undefined;
   stopWatchingHostFile();
@@ -166,7 +167,7 @@ export async function connect(
     if (!canSwitchFile()) return;
     pendingRestore?.abort();
     const { name, resourceUri } = input.data.file;
-    hostFile = undefined;
+    cancelHostFile();
     watchHostFile(app, resourceUri);
     reloadHostFile = async (saved) => {
       pendingHostFile?.abort();
@@ -248,7 +249,7 @@ export async function connect(
   };
   app.ontoolresult = async (result) => {
     const data = result.structuredContent;
-    const parsed = artifactResponse.safeParse(data);
+    const parsed = openResponse.safeParse(data);
     if (parsed.success) {
       if (!canSwitchFile()) return;
       cancelHostFile();
@@ -258,7 +259,11 @@ export async function connect(
       try {
         // Codex can replay a tool result from a previous MCP server process.
         const artifact = await state(parsed.data.artifact, controller.signal);
-        if (!controller.signal.aborted) onArtifact(artifact);
+        if (!controller.signal.aborted) {
+          if (parsed.data.editText && artifact.path === parsed.data.artifact.path)
+            editableTextPath = artifact.path;
+          onArtifact(artifact);
+        }
       } catch (error) {
         if (!controller.signal.aborted)
           onError(error instanceof Error ? error.message : 'Couldn’t reopen file.');
@@ -506,48 +511,26 @@ async function writeHostSave(
   { app, active, etag }: ReturnType<typeof hostSaveTarget> & { etag: string },
   bytes: Uint8Array,
   signal?: AbortSignal,
-  artifact?: Artifact,
 ) {
   if (bytes.byteLength > previewLimit) throw new Error('Save limit is 64 MiB.');
   signal?.throwIfAborted();
   if (hostFile !== active) throw new Error('The open file changed before saving.');
-  const operation = Symbol();
-  const report = (status: FileSavePhase) => {
-    if (artifact && hostFile === active) {
-      window.dispatchEvent(
-        new CustomEvent<FileSaveStatus>(fileSaveEvent, {
-          detail: { artifact, operation, ...status },
-        }),
-      );
-    }
-  };
-  report({ state: 'saving' });
-  try {
-    const result = await app.request(
-      {
-        method: 'openai/resources/write',
-        params: { uri: active.uri, ifMatch: etag, blob: encodeBytes(bytes) },
-      },
-      writeOutcome,
-      { signal },
-    );
-    if (result.outcome === 'conflict' && result.etag !== etag) {
-      if (hostWatch?.uri === active.uri) hostWatch.changed = true;
-      throw new HostFileConflictError();
-    }
-    if (result.outcome === 'conflict')
-      throw new Error('The file changed. Reload it before saving.');
-    if (result.outcome === 'too-large')
-      throw new Error(`Codex allows up to ${result.maxBytes} bytes per save.`);
-    report({ state: 'saved' });
-    return result.etag;
-  } catch (error) {
-    report({
-      state: 'error',
-      message: error instanceof Error ? error.message : 'Couldn’t save file.',
-    });
-    throw error;
+  const result = await app.request(
+    {
+      method: 'openai/resources/write',
+      params: { uri: active.uri, ifMatch: etag, blob: encodeBytes(bytes) },
+    },
+    writeOutcome,
+    { signal },
+  );
+  if (result.outcome === 'conflict' && result.etag !== etag) {
+    if (hostWatch?.uri === active.uri) hostWatch.changed = true;
+    throw new HostFileConflictError();
   }
+  if (result.outcome === 'conflict') throw new Error('The file changed. Reload it before saving.');
+  if (result.outcome === 'too-large')
+    throw new Error(`Codex allows up to ${result.maxBytes} bytes per save.`);
+  return result.etag;
 }
 
 function reloadAfterSave(
@@ -589,15 +572,38 @@ export async function saveHostFile(
 ) {
   const next = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const pending = await versionedHostSave(artifact, signal);
-  const etag = await writeHostSave(pending, next, signal, artifact);
+  const etag = await writeHostSave(pending, next, signal);
   return reloadAfterSave(pending.active, next, etag, onReload);
 }
 
-export async function saveTextHostFile(
+function isEditableWorkspaceText(artifact: Artifact) {
+  return (
+    editableTextPath === artifact.path &&
+    artifact.format.id === 'text' &&
+    artifact.size <= textLimit
+  );
+}
+
+export function canSaveFile(artifact: Artifact) {
+  return isEditableWorkspaceText(artifact) || canSaveHostFile(artifact);
+}
+
+export async function saveTextFile(
   artifact: Artifact,
   bytes: Uint8Array<ArrayBuffer>,
   signal: AbortSignal,
 ) {
+  if (isEditableWorkspaceText(artifact)) {
+    const response = workspaceTextSaveResponse.parse(
+      await tool(
+        'artifact_save_workspace_text',
+        { artifactId: artifact.id, revision: artifact.revision, data: encodeBytes(bytes) },
+        signal,
+      ),
+    );
+    if ('conflict' in response) throw new HostFileConflictError();
+    return response.artifact;
+  }
   if (bytes.byteLength > previewLimit) throw new Error('Save limit is 64 MiB.');
   const pending = await versionedHostSave(artifact, signal);
   const { active } = pending;
@@ -638,7 +644,7 @@ export async function patchHostFile(
   next.set(current.subarray(0, offset));
   next.set(replacement, offset);
   next.set(current.subarray(end), offset + replacement.length);
-  const etag = await writeHostSave(pending, next, signal, artifact);
+  const etag = await writeHostSave(pending, next, signal);
   return reloadAfterSave(pending.active, next, etag);
 }
 

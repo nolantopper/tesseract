@@ -19,7 +19,7 @@ declare module 'three/examples/jsm/loaders/usd/USDCParser.js' {
   }
 }
 declare module 'three/examples/jsm/loaders/usd/USDComposer.js' {
-  import type { Group, Mesh, Object3D } from 'three';
+  import type { Group, Mesh, Object3D, Texture, Wrapping } from 'three';
   export class USDComposer {
     assets: Record<string, any>;
     externalVariantSelections: Record<string, string>;
@@ -27,6 +27,13 @@ declare module 'three/examples/jsm/loaders/usd/USDComposer.js' {
     applyTransform(obj: Object3D, fields: Record<string, any>, attrs?: Record<string, any>): void;
     _buildHierarchy(parent: Object3D, path: string): void;
     _findSingleMesh(group: Group): Mesh | null;
+    _loadTexture(
+      path: string,
+      attrs: Record<string, unknown> | null,
+      transform: Record<string, unknown> | null,
+    ): Texture | null;
+    _getWrapMode(wrap: unknown): Wrapping;
+    _applyTextureTransforms(texture: Texture, attrs: Record<string, unknown> | null): void;
     _resolveReference(reference: string, variants?: Record<string, string>): Group | null;
     compose(
       data: { specsByPath: Record<string, { specType: number; fields: Record<string, any> }> },

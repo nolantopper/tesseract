@@ -1,14 +1,25 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type { Artifact } from '../shared/types';
 import {
   canDownloadArtifact,
+  canSaveFile,
   canSaveHostFile,
   confirmHostFileWriteAccess,
   downloadArtifact,
+  HostFileConflictError,
   openLocalFile,
   readBytes,
   releaseLocalFile,
   saveHostFile,
+  saveTextFile,
 } from './backend';
 import { hostPreviewLimit } from './host-file';
 
@@ -30,6 +41,7 @@ interface Draft {
 export interface DraftControls {
   hasTextDraft: () => boolean;
   hasFileDraft: () => boolean;
+  blocksFileSwitch: () => boolean;
   stage: (
     file: Artifact,
     prepare: PrepareDraft,
@@ -43,6 +55,7 @@ export interface DraftControls {
         autoSave: boolean;
         canSave: boolean;
         canCopy: boolean;
+        saveError?: { message: string; conflict: boolean };
         source: Artifact;
       }
     | undefined;
@@ -53,6 +66,7 @@ export function useFileDraft(
   source: Artifact | undefined,
   viewport: RefObject<HTMLElement | null>,
   textDirty: RefObject<boolean>,
+  onSavedFile: (file: Artifact) => void,
 ) {
   const [pending, setPending] = useState(false);
   const [stored, setDraft] = useState<Draft>();
@@ -61,6 +75,8 @@ export function useFileDraft(
   const status = rendered && rendered.draft === draft ? rendered.status : 'loading';
   const operation = useRef<AbortController>(undefined);
   const savedDraft = useRef<Draft>(undefined);
+  const attemptedAutosave = useRef<Draft>(undefined);
+  const saveFailure = useRef<{ draft: Draft; message: string; conflict: boolean }>(undefined);
   const active = useRef({ owner, source, draft, status });
   useLayoutEffect(() => {
     active.current = { owner, source, draft, status };
@@ -133,6 +149,10 @@ export function useFileDraft(
     return {
       hasTextDraft: () => textDirty.current,
       hasFileDraft: () => Boolean(active.current.draft || operation.current),
+      blocksFileSwitch: () => {
+        const draft = active.current.draft;
+        return Boolean(operation.current || (draft && canSaveFile(draft.source)));
+      },
       async stage(file, prepare, signal, previewOnly) {
         const { owner, source } = verify(file);
         if (!owner || !source || file.entries) throw new Error('Open a file to edit.');
@@ -141,7 +161,8 @@ export function useFileDraft(
           const bytes = await prepare(file, stopped, source);
           verify(file, stopped);
           if (bytes.byteLength > hostPreviewLimit) throw new Error('Edit limit is 64 MiB.');
-          const writable = await confirmHostFileWriteAccess(source, stopped);
+          const writable =
+            canSaveFile(source) || (await confirmHostFileWriteAccess(source, stopped));
           verify(file, stopped);
           const preview = await openLocalFile(new File([bytes], source.name), stopped);
           try {
@@ -158,6 +179,7 @@ export function useFileDraft(
               status: 'staged',
               name: preview.name,
               size: preview.size,
+              canSave: writable,
               ...(autoSave && { autoSave }),
             };
           } catch (error) {
@@ -187,8 +209,9 @@ export function useFileDraft(
             await downloadArtifact(draft.source.name, draft.preview.format.mime, bytes);
             return { status: 'copied' };
           }
-          if (!canSaveHostFile(draft.source))
+          if (!canSaveFile(draft.source))
             throw new Error('Open the original in a writable Codex file tab or save a copy.');
+          saveFailure.current = undefined;
           const closeDraft = () => {
             if (savedDraft.current === draft) savedDraft.current = undefined;
             if (active.current.draft === draft) {
@@ -196,6 +219,12 @@ export function useFileDraft(
               setDraft((current) => (current === draft ? undefined : current));
             }
           };
+          if (!canSaveHostFile(draft.source)) {
+            const saved = await saveTextFile(draft.source, new Uint8Array(bytes), stopped);
+            closeDraft();
+            onSavedFile(saved);
+            return { name: saved.name, size: saved.size, outcome: 'saved' };
+          }
           // Keep displaying the edited model until the host publishes the saved revision.
           const keepPreview = draft.owner === draft.source && draft.preview.format.kind === 'model';
           const result = await saveHostFile(
@@ -207,6 +236,15 @@ export function useFileDraft(
           if (keepPreview) savedDraft.current = draft;
           else closeDraft();
           return result;
+        } catch (error) {
+          if (decision === 'save' && active.current.draft === draft) {
+            saveFailure.current = {
+              draft,
+              message: error instanceof Error ? error.message : 'Couldn’t save the edit.',
+              conflict: error instanceof HostFileConflictError,
+            };
+          }
+          throw error;
         } finally {
           end();
         }
@@ -214,15 +252,28 @@ export function useFileDraft(
       review(file) {
         const { draft, status } = active.current;
         if (draft?.preview !== file) return;
+        const failed = saveFailure.current;
         return {
           status,
           autoSave: draft.autoSave,
-          canSave: canSaveHostFile(draft.source),
+          canSave: canSaveFile(draft.source),
           canCopy: canDownloadArtifact(),
+          ...(failed?.draft === draft && {
+            saveError: { message: failed.message, conflict: failed.conflict },
+          }),
           source: draft.source,
         };
       },
     };
-  }, [textDirty]);
-  return { draft, controls, status, pending };
+  }, [textDirty, onSavedFile]);
+  const autosave = useEffectEvent((file: Artifact) => {
+    void controls.finish(file, 'save').catch(() => {});
+  });
+  useEffect(() => {
+    if (!draft?.autoSave || pending || status !== 'ready' || attemptedAutosave.current === draft)
+      return;
+    attemptedAutosave.current = draft;
+    autosave(draft.preview);
+  }, [draft, pending, status]);
+  return { draft, controls, pending };
 }

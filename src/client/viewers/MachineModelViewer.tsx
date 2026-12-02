@@ -177,6 +177,54 @@ export default function MachineModelViewer({
 
   return (
     <div className="structured-view" onDoubleClick={(event) => event.stopPropagation()}>
+      <div className="structured-scroll" tabIndex={0} aria-label="Model inspection" ref={scroll}>
+        {items.length ? (
+          <table className="structured-table">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">{group?.name === 'Metadata' ? 'Value' : 'Type'}</th>
+                {group?.name === 'Tensors' && <th scope="col">Shape</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {items.slice(offset, offset + pageSize).map((row) => (
+                <tr
+                  key={row.id}
+                  tabIndex={0}
+                  data-selected={selected === row.id || undefined}
+                  data-shared={sharedItemId === row.id || undefined}
+                  onClick={() => setSelected(row.id)}
+                  onDoubleClick={(event) => {
+                    event.stopPropagation();
+                    share(row);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === ' ') {
+                      event.preventDefault();
+                      setSelected(row.id);
+                    }
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      if (selected === row.id) share(row);
+                      else setSelected(row.id);
+                    }
+                  }}
+                >
+                  <th scope="row" title={row.label}>
+                    {row.label}
+                    {sharedItemId === row.id && <Icon name="check" />}
+                  </th>
+                  <td>{group?.name === 'Metadata' ? row.details : row.type}</td>
+                  {group?.name === 'Tensors' && <td>{row.shape || '—'}</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <div className="empty">{filter.trim() ? 'No matching items' : 'No model items'}</div>
+        )}
+      </div>
       <div className="structured-controls">
         {data.graphs.length > 1 && (
           <Select
@@ -238,54 +286,6 @@ export default function MachineModelViewer({
               <Icon name="chevron" />
             </button>
           </div>
-        )}
-      </div>
-      <div className="structured-scroll" tabIndex={0} aria-label="Model inspection" ref={scroll}>
-        {items.length ? (
-          <table className="structured-table">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">{group?.name === 'Metadata' ? 'Value' : 'Type'}</th>
-                {group?.name === 'Tensors' && <th scope="col">Shape</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {items.slice(offset, offset + pageSize).map((row) => (
-                <tr
-                  key={row.id}
-                  tabIndex={0}
-                  data-selected={selected === row.id || undefined}
-                  data-shared={sharedItemId === row.id || undefined}
-                  onClick={() => setSelected(row.id)}
-                  onDoubleClick={(event) => {
-                    event.stopPropagation();
-                    share(row);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === ' ') {
-                      event.preventDefault();
-                      setSelected(row.id);
-                    }
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      if (selected === row.id) share(row);
-                      else setSelected(row.id);
-                    }
-                  }}
-                >
-                  <th scope="row" title={row.label}>
-                    {row.label}
-                    {sharedItemId === row.id && <Icon name="check" />}
-                  </th>
-                  <td>{group?.name === 'Metadata' ? row.details : row.type}</td>
-                  {group?.name === 'Tensors' && <td>{row.shape || '—'}</td>}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <div className="empty">{filter.trim() ? 'No matching items' : 'No model items'}</div>
         )}
       </div>
       {item &&

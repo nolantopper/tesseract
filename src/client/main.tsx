@@ -8,7 +8,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentProps,
   type ReactNode,
 } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -19,27 +18,23 @@ import {
   cancelHostFile,
   canRefreshArtifact,
   canRetryHostFile,
-  canSaveHostFile,
+  canSaveFile,
   clearSelection,
   connect,
   hasPendingArtifactUpdate,
-  HostFileConflictError,
-  fileSaveEvent,
   openLocalFile,
   readAsset,
   releaseLocalFile,
   retryHostFile,
-  saveTextHostFile,
+  saveTextFile,
   select,
   state,
   toggleFullscreen,
-  type FileSaveStatus,
 } from './backend';
 import { resolveViewer } from './registry';
 import { Icon } from './Icon';
-import { SaveStatus } from './SaveStatus';
 import { useSharedView } from './view-session';
-import { useFileDraft, type DraftDecision } from './file-draft';
+import { useFileDraft } from './file-draft';
 import { modelSourceRoot } from './text-source';
 import './style.css';
 
@@ -80,10 +75,8 @@ function Viewer() {
       if (flushTextDraft.current === flush) flushTextDraft.current = undefined;
     };
   }, []);
-  const [fileWrite, setFileWrite] = useState<FileSaveStatus>();
   const setTextDraft = useCallback((dirty: boolean) => {
     textDirtyRef.current = dirty;
-    if (dirty) setFileWrite(undefined);
     setTextDirty(dirty);
   }, []);
   const savedTextPreview = useRef<{ artifact: Artifact; key: string }>(undefined);
@@ -91,18 +84,11 @@ function Viewer() {
   const {
     draft,
     controls,
-    status: draftStatus,
     pending: editing,
-  } = useFileDraft(artifact, originalPreview, draftViewport, textDirtyRef);
+  } = useFileDraft(artifact, originalPreview, draftViewport, textDirtyRef, setArtifact);
   const reviewingDraft = Boolean(draft || textDirty);
   const activeArtifact = draft?.preview ?? originalPreview;
   const [error, setError] = useState('');
-  const [failedAutosave, setFailedAutosave] = useState<{
-    preview: Artifact;
-    message: string;
-    conflict: boolean;
-  }>();
-  const attemptedAutosave = useRef<Artifact>(undefined);
   const [message, setMessage] = useState('');
   const [filePicker, setFilePicker] = useState(false);
   const [openingFile, setOpeningFile] = useState(false);
@@ -140,11 +126,11 @@ function Viewer() {
     [artifact],
   );
   const allowFileSwitch = () => {
-    if (textDirtyRef.current || controls.hasFileDraft()) {
+    if (textDirtyRef.current || controls.blocksFileSwitch()) {
       setError(
         textDirtyRef.current
           ? 'Save or revert your text changes before opening another file.'
-          : 'Finish or discard the open edit before opening another file.',
+          : 'Ask Codex to finish or discard the open edit before opening another file.',
       );
       return false;
     }
@@ -191,20 +177,8 @@ function Viewer() {
       setXmlSourceArtifact(undefined);
       if (!savedFrom) setModelTab((tab) => tab + 1);
       setArtifact(a);
-      setFileWrite((current) =>
-        current?.state === 'saved' && current.artifact.id === savedFrom
-          ? { ...current, artifact: a }
-          : undefined,
-      );
       setError('');
     };
-    const showFileWrite = (event: Event) => {
-      const write = (event as CustomEvent<FileSaveStatus>).detail;
-      setFileWrite((current) =>
-        write.state === 'saving' || write.operation === current?.operation ? write : current,
-      );
-    };
-    window.addEventListener(fileSaveEvent, showFileWrite);
     connect(
       showArtifact,
       (theme) => {
@@ -220,7 +194,6 @@ function Viewer() {
       async (signal) => await flushTextDraft.current?.(signal),
     ).catch((e) => setError(e.message));
     return () => {
-      window.removeEventListener(fileSaveEvent, showFileWrite);
       pendingFile.current?.abort();
     };
   }, []);
@@ -353,57 +326,6 @@ function Viewer() {
         : undefined,
     [draft, readSelectedAsset],
   );
-  const review = draft && controls.review(draft.preview);
-  const previewFailed = draft?.autoSave && draftStatus === 'error';
-  const currentWrite = fileWrite?.artifact === artifact ? fileWrite : undefined;
-  const autosaveFailure = failedAutosave?.preview === draft?.preview ? failedAutosave : undefined;
-  const writeFailure = draft
-    ? autosaveFailure?.message
-    : currentWrite?.state === 'error'
-      ? currentWrite.message
-      : undefined;
-  let saveStatus: ComponentProps<typeof SaveStatus> = {};
-  if (draft?.autoSave) {
-    if (previewFailed) saveStatus = { state: 'error', label: 'Edited preview failed' };
-    else if (writeFailure) saveStatus = { state: 'error' };
-    else if (draftStatus === 'loading') saveStatus = { state: 'pending', label: 'Loading edit…' };
-    else saveStatus = { state: 'saving' };
-  } else if (!draft && editing) {
-    saveStatus = { state: 'pending', label: 'Preparing edit…' };
-  } else if (!draft && currentWrite) {
-    saveStatus = { state: currentWrite.state };
-  }
-  const finishDraft = async (decision: DraftDecision) => {
-    if (!draft) return;
-    setError('');
-    if (decision !== 'copy') setFailedAutosave(undefined);
-    if (decision === 'discard')
-      setFileWrite((current) => (current?.state === 'error' ? undefined : current));
-    try {
-      await controls.finish(draft.preview, decision);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Couldn’t finish the edit.';
-      if (draft.autoSave && decision !== 'copy')
-        setFailedAutosave({
-          preview: draft.preview,
-          message,
-          conflict: error instanceof HostFileConflictError,
-        });
-      else setError(message);
-    }
-  };
-  const autosaveDraft = useEffectEvent(() => void finishDraft('save'));
-  useEffect(() => {
-    if (
-      !draft?.autoSave ||
-      editing ||
-      draftStatus !== 'ready' ||
-      attemptedAutosave.current === draft.preview
-    )
-      return;
-    attemptedAutosave.current = draft.preview;
-    autosaveDraft();
-  }, [draft, draftStatus, editing]);
   const renderFile = (renderedArtifact: Artifact, reviewing = false) => {
     const Renderer = resolveViewer(renderedArtifact.format);
     if (!Renderer) return null;
@@ -415,7 +337,7 @@ function Viewer() {
           ? preserved.key
           : `${renderedArtifact.id}-${renderedArtifact.revision}`;
     const textEditor =
-      !reviewing && canSaveHostFile(renderedArtifact)
+      !reviewing && canSaveFile(renderedArtifact)
         ? {
             dirty: textDirty,
             busy: openingFile || editing || Boolean(draft),
@@ -428,7 +350,7 @@ function Viewer() {
             ) => {
               const previous = savedTextPreview.current;
               const target = previous?.key === key ? previous.artifact : renderedArtifact;
-              const saved = await saveTextHostFile(target, bytes, signal);
+              const saved = await saveTextFile(target, bytes, signal);
               savedTextPreview.current = { artifact: saved, key };
               setXmlSourceArtifact((current) => (current === target ? saved : current));
               setActivePreview(member ? { owner: saved, artifact: member } : undefined);
@@ -627,54 +549,6 @@ function Viewer() {
             )}
           </div>
         )}
-        {artifact && (
-          <div
-            className="file-autosave"
-            role="group"
-            aria-label="Autosave file edit"
-            data-error={saveStatus.state === 'error' || undefined}
-          >
-            <SaveStatus {...saveStatus} />
-            {saveStatus.state === 'error' && (
-              <>
-                {writeFailure && <span role="alert">{writeFailure}</span>}
-                <div className="file-autosave-actions">
-                  {draft && writeFailure && !previewFailed && !autosaveFailure?.conflict && (
-                    <button
-                      type="button"
-                      disabled={editing}
-                      onClick={() => void finishDraft('save')}
-                    >
-                      Retry
-                    </button>
-                  )}
-                  {draft && writeFailure && !previewFailed && review?.canCopy && (
-                    <button
-                      type="button"
-                      disabled={editing || draftStatus !== 'ready'}
-                      onClick={() => void finishDraft('copy')}
-                    >
-                      Save copy
-                    </button>
-                  )}
-                  {draft ? (
-                    <button
-                      type="button"
-                      disabled={editing}
-                      onClick={() => void finishDraft('discard')}
-                    >
-                      Close preview
-                    </button>
-                  ) : (
-                    <button type="button" onClick={() => setFileWrite(undefined)}>
-                      Dismiss
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        )}
         {openingFile && (
           <div className="opening-file">
             <span role="status">Opening file…</span>
@@ -691,43 +565,6 @@ function Viewer() {
           </div>
         )}
       </section>
-      {draft && !draft.autoSave && (
-        <div className="draft-controls" role="group" aria-label="Review file edit">
-          <span role="status">
-            {editing
-              ? 'Applying edit…'
-              : draftStatus === 'loading'
-                ? 'Loading draft…'
-                : draftStatus === 'error'
-                  ? 'Draft preview failed'
-                  : 'Unsaved edit'}
-          </span>
-          <button type="button" disabled={editing} onClick={() => void finishDraft('discard')}>
-            Discard
-          </button>
-          {review?.canCopy && (
-            <button
-              type="button"
-              className={review.canSave ? undefined : 'primary-button'}
-              disabled={editing || draftStatus !== 'ready'}
-              onClick={() => void finishDraft('copy')}
-            >
-              Save copy
-            </button>
-          )}
-          {review?.canSave && (
-            <button
-              type="button"
-              className="primary-button"
-              title="Save to the original file"
-              disabled={editing || draftStatus !== 'ready'}
-              onClick={() => void finishDraft('save')}
-            >
-              Save
-            </button>
-          )}
-        </div>
-      )}
       {artifact && message && (
         <footer>
           <span className="status" role="status">

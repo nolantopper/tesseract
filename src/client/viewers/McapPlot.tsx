@@ -256,12 +256,6 @@ function Plot({
   const position = Math.max(0, Math.min(1, graph.x(timestamp)));
   return (
     <>
-      <div className="mcap-plot-reading">
-        {fieldPicker || <span>{field}</span>}
-        <span className="mcap-plot-value" title={String(current.value)}>
-          {number.format(current.value)}
-        </span>
-      </div>
       <div className="mcap-plot-body">
         <div className="mcap-plot-scale" aria-hidden="true">
           <span>{number.format(graph.max)}</span>
@@ -336,6 +330,12 @@ function Plot({
           <span>{seconds(start - origin)}</span>
           <span>{seconds(end - origin)}</span>
         </div>
+      </div>
+      <div className="mcap-plot-reading">
+        {fieldPicker || <span>{field}</span>}
+        <span className="mcap-plot-value" title={String(current.value)}>
+          {number.format(current.value)}
+        </span>
       </div>
       {transport && (
         <McapPlayback

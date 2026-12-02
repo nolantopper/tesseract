@@ -12,12 +12,14 @@ import {
   PlaneGeometry,
   Mesh,
   Matrix4,
+  Texture,
   type Object3D,
 } from 'three';
 import { USDAParser } from 'three/examples/jsm/loaders/usd/USDAParser.js';
 import { CrateArrayParser as USDCParser } from './usdc-parser';
 import { USDComposer } from 'three/examples/jsm/loaders/usd/USDComposer.js';
 import { decodeZipEntry, indexZip, readZipEntry } from '../../shared/zip';
+import { embeddedModelImage, readModelImage, type ModelImage } from './model-textures';
 
 type Layer = ReturnType<USDAParser['parseData']>;
 export type UsdSpecs = Layer['specsByPath'];
@@ -64,8 +66,29 @@ function resolvePath(base: string, relative: string, packaged: boolean) {
 }
 
 class StaticUsdComposer extends USDComposer {
-  constructor(private exposePaths = true) {
+  constructor(
+    private texturePaths: ReadonlyMap<string, string>,
+    private exposePaths = true,
+  ) {
     super();
+  }
+
+  _loadTexture(
+    path: string,
+    attrs: Record<string, unknown> | null,
+    transform: Record<string, unknown> | null,
+  ) {
+    const source = this.texturePaths.get(path.replace(/^@|@$/g, ''));
+    if (!source) return null;
+    const texture = new Texture();
+    Reflect.set(texture.userData, embeddedModelImage, source);
+    texture.userData.rawColor = attrs?.['inputs:sourceColorSpace'] === 'raw';
+    if (attrs) {
+      texture.wrapS = this._getWrapMode(attrs['inputs:wrapS']);
+      texture.wrapT = this._getWrapMode(attrs['inputs:wrapT']);
+    }
+    this._applyTextureTransforms(texture, transform);
+    return texture;
   }
 
   applyTransform(object: Object3D, fields: Record<string, any>, attrs: Record<string, any> = {}) {
@@ -142,7 +165,7 @@ class StaticUsdComposer extends USDComposer {
         '/': { ...root, fields: { ...root?.fields, upAxis: 'Y' } },
       },
     };
-    const object = new StaticUsdComposer(false).compose(nested, this.assets, {
+    const object = new StaticUsdComposer(this.texturePaths, false).compose(nested, this.assets, {
       ...variants,
       ...this.externalVariantSelections,
     });
@@ -278,11 +301,20 @@ function validateLayer(layer: Layer) {
   }
 }
 
-export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name = 'scene.usd') {
+export async function loadUsdStage(
+  data: ArrayBuffer,
+  loadAsset: LoadAsset,
+  name = 'scene.usd',
+  previewTextures = false,
+) {
   if (data.byteLength > maxBytes) throw new Error('USD exceeds the 64 MiB preview limit.');
   const warnings = new Set<string>();
   const assets: Record<string, Layer> = Object.create(null);
   const packageFiles = new Map<string, ArrayBuffer>();
+  const images = new Map<string, ModelImage>();
+  const texturePaths = new Map<string, string>();
+  const seenImages = new Set<string>();
+  let readPackageImage: ((path: string) => Promise<ArrayBuffer | undefined>) | undefined;
   const loading = new Set<string>();
   const layers = new Map<string, Layer>();
   const aliases = new Map<string, string>();
@@ -303,7 +335,33 @@ export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name
       if (!layerName(entry.path)) continue;
       packageFiles.set(entry.path, decodeZipEntry(await readZipEntry(entry, read), entry));
     }
+    if (previewTextures)
+      readPackageImage = async (path) => {
+        const entry = zip.entries.get(path);
+        if (entry && !entry.directory)
+          return decodeZipEntry(await readZipEntry(entry, read), entry);
+      };
   }
+
+  const texturePath = async (layer: string, value: unknown) => {
+    if (!readPackageImage || typeof value !== 'string') return;
+    try {
+      const path = resolvePath(layer, value.replace(/^@|@$/g, ''), true);
+      if (!seenImages.has(path) && seenImages.size < 64) {
+        seenImages.add(path);
+        const bytes = await readPackageImage(path);
+        const image = bytes && readModelImage(bytes);
+        if (image) images.set(path, image);
+      }
+      if (!images.has(path)) return;
+      // Separate the composer's sampler cache for distinct shader bindings of the same image.
+      const alias = `tesseract-usdz-texture-${texturePaths.size}`;
+      texturePaths.set(alias, path);
+      return alias;
+    } catch {
+      return;
+    }
+  };
 
   const load = async (path: string, bytes?: ArrayBuffer): Promise<Layer> => {
     if (loading.has(path)) throw new Error(`Cyclic USD layer reference: ${path}`);
@@ -363,8 +421,12 @@ export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name
       for (const [specPath, spec] of Object.entries(layer.specsByPath)) {
         if (['asset', 'asset[]'].includes(spec.fields.typeName)) hasAssetAttributes = true;
         if (specPath.endsWith('.inputs:file')) {
-          delete layer.specsByPath[specPath];
-          warnings.add('USD texture images are not rendered; material colors are shown.');
+          const alias = await texturePath(path, spec.fields.default);
+          if (alias) spec.fields.default = alias;
+          else {
+            delete layer.specsByPath[specPath];
+            warnings.add('Some USD textures are unavailable; material colors are shown.');
+          }
         }
         if (spec.fields.timeSamples) warnings.add('USD animation is shown at its initial pose.');
         for (const key of ['references', 'payload']) {
@@ -421,6 +483,8 @@ export async function loadUsdStage(data: ArrayBuffer, loadAsset: LoadAsset, name
     warnings,
     layerPaths,
     hasAssetAttributes,
+    images,
+    texturePaths,
   };
 }
 
@@ -428,8 +492,18 @@ export async function parseUsd(
   data: ArrayBuffer,
   loadAsset: LoadAsset,
   name = 'scene.usd',
-): Promise<{ object: Object3D; warnings: string[]; empty?: true }> {
-  const { rootKey, assets, warnings } = await loadUsdStage(data, loadAsset, name);
+): Promise<{
+  object: Object3D;
+  warnings: string[];
+  images: Map<string, ModelImage>;
+  empty?: true;
+}> {
+  const { rootKey, assets, warnings, images, texturePaths } = await loadUsdStage(
+    data,
+    loadAsset,
+    name,
+    true,
+  );
   let inactiveGeometry = false;
   for (const [key, layer] of Object.entries(assets)) {
     const prepared: Layer = {
@@ -471,7 +545,7 @@ export async function parseUsd(
     addPrimitives(prepared, warnings);
     assets[key] = prepared;
   }
-  const object = new StaticUsdComposer().compose(assets[rootKey], assets);
+  const object = new StaticUsdComposer(texturePaths).compose(assets[rootKey], assets);
   let vertices = 0;
   const emptyMeshes: Object3D[] = [];
   object.traverse((child) => {
@@ -490,8 +564,9 @@ export async function parseUsd(
   });
   for (const empty of emptyMeshes) empty.removeFromParent();
   if (emptyMeshes.length) warnings.add('USD meshes without point data are not displayed.');
-  if (!vertices && inactiveGeometry) return { object, warnings: [...warnings], empty: true };
+  if (!vertices && inactiveGeometry)
+    return { object, warnings: [...warnings], images, empty: true };
   if (!vertices)
     throw new Error(warnings.size ? [...warnings].join(' ') : 'No renderable USD geometry found.');
-  return { object, warnings: [...warnings] };
+  return { object, warnings: [...warnings], images };
 }

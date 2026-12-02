@@ -117,8 +117,55 @@ export default function BinaryViewer({
 
   return (
     <div className="text-view">
+      {copyStatus && (
+        <p className="preview-note" aria-live="polite">
+          {copyStatus}
+        </p>
+      )}
+      {selectedHex && (
+        <input
+          aria-label="Hex bytes"
+          value={selectedHex}
+          readOnly
+          autoFocus
+          onFocus={(event) => event.currentTarget.select()}
+        />
+      )}
+      {error && (
+        <p
+          className="preview-note"
+          role={view ? undefined : 'alert'}
+          aria-live={view ? 'polite' : undefined}
+        >
+          {error}
+        </p>
+      )}
+      {view ? (
+        <>
+          <p className="preview-note">
+            {view.bytes.length
+              ? '0x' +
+                address(view.offset) +
+                '–0x' +
+                address(view.offset + view.bytes.length - 1) +
+                ' · ' +
+                view.bytes.length +
+                ' bytes'
+              : 'Empty file'}
+          </p>
+          <pre className="raw-preview" tabIndex={0} aria-label="Binary preview" aria-busy={loading}>
+            {dump}
+          </pre>
+        </>
+      ) : (
+        loading && (
+          <div className="empty" role="status">
+            Loading preview…
+          </div>
+        )
+      )}
       <div
-        className="text-view-controls binary-controls"
+        className="binary-controls"
         role="group"
         aria-label="Binary controls"
         onKeyDown={(event) => {
@@ -170,53 +217,6 @@ export default function BinaryViewer({
           Copy hex
         </button>
       </div>
-      {copyStatus && (
-        <p className="preview-note" aria-live="polite">
-          {copyStatus}
-        </p>
-      )}
-      {selectedHex && (
-        <input
-          aria-label="Hex bytes"
-          value={selectedHex}
-          readOnly
-          autoFocus
-          onFocus={(event) => event.currentTarget.select()}
-        />
-      )}
-      {error && (
-        <p
-          className="preview-note"
-          role={view ? undefined : 'alert'}
-          aria-live={view ? 'polite' : undefined}
-        >
-          {error}
-        </p>
-      )}
-      {view ? (
-        <>
-          <p className="preview-note">
-            {view.bytes.length
-              ? '0x' +
-                address(view.offset) +
-                '–0x' +
-                address(view.offset + view.bytes.length - 1) +
-                ' · ' +
-                view.bytes.length +
-                ' bytes'
-              : 'Empty file'}
-          </p>
-          <pre className="raw-preview" tabIndex={0} aria-label="Binary preview" aria-busy={loading}>
-            {dump}
-          </pre>
-        </>
-      ) : (
-        loading && (
-          <div className="empty" role="status">
-            Loading preview…
-          </div>
-        )
-      )}
     </div>
   );
 }

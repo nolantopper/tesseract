@@ -1,5 +1,11 @@
 import * as T from 'three';
 import { bakedPartBounds, partBounds } from './model-bounds';
+import {
+  modelTextureSlots,
+  restoreModelTexture,
+  serializeModelTexture,
+  type ModelTextureMaps,
+} from './model-textures';
 
 export const jointAttachment = Symbol('joint attachment');
 export const cadSurfaces = Symbol('CAD surfaces');
@@ -9,7 +15,13 @@ type Material = {
   opacity: number;
   metalness: number;
   roughness: number;
+  maps?: ModelTextureMaps;
+  emissive?: [number, number, number];
+  normalScale?: [number, number];
+  alphaTest?: number;
+  transparent?: boolean;
 };
+const attributeNames = ['position', 'normal', 'color', 'uv', 'uv1', 'uv2'];
 export interface Part {
   name: string;
   points: boolean;
@@ -50,7 +62,7 @@ export function partsFromObject(root: T.Object3D): Part[] {
         throw new Error(
           'Scene exceeds the 6 million vertex or 2,000 part limit, or has invalid positions.',
         );
-      for (const name of ['position', 'normal', 'color', 'uv']) {
+      for (const name of attributeNames) {
         const attribute = source.getAttribute(name);
         if (!attribute) continue;
         if (
@@ -81,7 +93,7 @@ export function partsFromObject(root: T.Object3D): Part[] {
       if (!geometry.getAttribute('normal') && object instanceof T.Mesh)
         geometry.computeVertexNormals();
       const attributes: Part['attributes'] = {};
-      for (const name of ['position', 'normal', 'color', 'uv']) {
+      for (const name of attributeNames) {
         const attribute = geometry.getAttribute(name);
         if (!attribute) continue;
         const array = Float32Array.from(attribute.array);
@@ -92,11 +104,24 @@ export function partsFromObject(root: T.Object3D): Part[] {
       const materials = (Array.isArray(object.material) ? object.material : [object.material]).map(
         (material: T.Material) => {
           const surface = material as T.MeshStandardMaterial;
+          const maps: ModelTextureMaps = {};
+          for (const slot of modelTextureSlots) {
+            const texture = serializeModelTexture(surface[slot], slot);
+            if (texture && attributes[texture.channel ? `uv${texture.channel}` : 'uv'])
+              maps[slot] = texture;
+          }
           return {
             color: (surface.color ?? new T.Color(0x94a8bb)).toArray() as [number, number, number],
             opacity: surface.opacity ?? 1,
             metalness: surface.metalness ?? 0.12,
             roughness: surface.roughness ?? 0.48,
+            ...(Object.keys(maps).length && {
+              maps,
+              emissive: surface.emissive?.toArray() as [number, number, number] | undefined,
+              normalScale: surface.normalScale?.toArray(),
+              alphaTest: surface.alphaTest,
+              transparent: surface.transparent,
+            }),
           };
         },
       );
@@ -125,8 +150,9 @@ export function partsFromObject(root: T.Object3D): Part[] {
   return parts;
 }
 
-export function objectFromParts(parts: Part[]): T.Group {
+export function objectFromParts(parts: Part[], images?: ReadonlyMap<string, ImageBitmap>): T.Group {
   const group = new T.Group();
+  const textures = new Map<string, T.Texture>();
   for (const part of parts) {
     const geometry = new T.BufferGeometry();
     for (const [name, attribute] of Object.entries(part.attributes))
@@ -134,17 +160,34 @@ export function objectFromParts(parts: Part[]): T.Group {
     if (part.index) geometry.setIndex(new T.BufferAttribute(part.index, 1));
     for (const entry of part.groups ?? [])
       geometry.addGroup(entry.start, entry.count, entry.materialIndex);
-    const materials = part.materials?.map(
-      (surface) =>
-        new T.MeshStandardMaterial({
-          color: new T.Color(...surface.color),
-          opacity: surface.opacity,
-          transparent: surface.opacity < 1,
-          metalness: surface.metalness,
-          roughness: surface.roughness,
-          vertexColors: !!part.attributes.color,
-        }),
-    ) ?? [
+    const materials = part.materials?.map((surface) => {
+      const material = new T.MeshStandardMaterial({
+        color: new T.Color(...surface.color),
+        opacity: surface.opacity,
+        transparent: surface.transparent ?? surface.opacity < 1,
+        ...(surface.alphaTest && { alphaTest: surface.alphaTest }),
+        metalness: surface.metalness,
+        roughness: surface.roughness,
+        vertexColors: !!part.attributes.color,
+      });
+      if (surface.emissive) material.emissive.fromArray(surface.emissive);
+      if (surface.normalScale) material.normalScale.fromArray(surface.normalScale);
+      if (images && surface.maps) {
+        for (const slot of modelTextureSlots) {
+          const binding = surface.maps[slot];
+          const image = binding && images.get(binding.image);
+          if (!binding || !image) continue;
+          const key = JSON.stringify(binding);
+          let texture = textures.get(key);
+          if (!texture) {
+            texture = restoreModelTexture(binding, image);
+            textures.set(key, texture);
+          }
+          material[slot] = texture;
+        }
+      }
+      return material;
+    }) ?? [
       new T.MeshStandardMaterial({
         color: part.attributes.color ? 0xffffff : 0x94a8bb,
         metalness: 0.12,
@@ -173,20 +216,24 @@ export function objectFromParts(parts: Part[]): T.Group {
 }
 
 export function disposeModel(root: T.Object3D) {
+  const textures = new Set<T.Texture>();
+  const images = new Set<ImageBitmap>();
   root.traverse((object) => {
     if (!(object instanceof T.Mesh || object instanceof T.Points || object instanceof T.Line))
       return;
     object.geometry.dispose();
     for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
       for (const value of Object.values(material))
-        if (value instanceof T.Texture) {
+        if (value instanceof T.Texture && !textures.has(value)) {
+          textures.add(value);
           if (typeof ImageBitmap !== 'undefined' && value.image instanceof ImageBitmap)
-            value.image.close();
+            images.add(value.image);
           value.dispose();
         }
       material.dispose();
     }
   });
+  for (const image of images) image.close();
 }
 
 export function lineSegments(points: ArrayLike<number>) {

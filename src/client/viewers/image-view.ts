@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { ImageViewAction } from '../../shared/view';
-import { Icon } from '../Icon';
 
 type View = { sizing: 'fit' | 'actual' | 'custom'; factor: number };
 const fitted: View = { sizing: 'fit', factor: 1 };
@@ -59,57 +58,5 @@ export function useImageView(width: number, height: number, upscale = false) {
     }
   }
   const style = ready ? { width: width * zoom, height: height * zoom } : undefined;
-  return { stage, ready, zoom, sizing: view.sizing, factor: zoom / fit, style, change };
-}
-
-export function ImageViewControls({
-  ready,
-  factor,
-  sizing,
-  change,
-}: ReturnType<typeof useImageView>) {
-  return (
-    <div className="image-controls" role="group" aria-label="Image controls">
-      <button
-        type="button"
-        className="icon-button"
-        aria-label="Zoom out"
-        title="Zoom out"
-        disabled={!ready || factor <= 0.1}
-        onClick={() => change({ zoom: 'out' })}
-      >
-        <Icon name="minus" />
-      </button>
-      <button
-        type="button"
-        className="icon-button"
-        aria-label="Fit image"
-        title="Fit image"
-        disabled={!ready}
-        onClick={() => change({ zoom: 'fit' })}
-      >
-        <Icon name="fit" />
-      </button>
-      <button
-        type="button"
-        className="icon-button"
-        aria-label="Zoom in"
-        title="Zoom in"
-        disabled={!ready || factor >= 8}
-        onClick={() => change({ zoom: 'in' })}
-      >
-        <Icon name="plus" />
-      </button>
-      <button
-        type="button"
-        title="Actual size"
-        aria-label="Actual size"
-        aria-pressed={sizing === 'actual'}
-        disabled={!ready}
-        onClick={() => change({ zoom: 'actual' })}
-      >
-        1:1
-      </button>
-    </div>
-  );
+  return { stage, ready, zoom, sizing: view.sizing, style, change };
 }

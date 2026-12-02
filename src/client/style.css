@@ -139,34 +139,11 @@ input[type='checkbox'] {
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
-.file-autosave {
-  position: absolute;
-  z-index: 1;
-  inset-inline-end: var(--preview-control-inset);
-  inset-block-end: 5px;
-  max-width: calc(100% - 2 * var(--preview-control-inset));
-  pointer-events: none;
+.viewport:has(> .preview-actions)
+  :is(.structured-controls, .binary-controls, .raster-selectors, .raster-controls) {
+  margin-inline-end: calc(var(--preview-control-inset) + 30px);
 }
-.file-autosave[data-error] {
-  inset-block-end: calc(var(--preview-control-inset) + 44px);
-  display: grid;
-  gap: 4px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel);
-  pointer-events: auto;
-}
-.file-autosave [role='alert'] {
-  overflow-wrap: anywhere;
-}
-.file-autosave-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 4px;
-}
-.draft-controls {
+.text-save-error {
   display: flex;
   flex: 0 0 auto;
   flex-wrap: wrap;
@@ -177,7 +154,7 @@ input[type='checkbox'] {
   border-top: 1px solid var(--border);
   background: var(--panel);
 }
-.draft-controls span {
+.text-save-error span {
   margin-inline-end: auto;
   color: var(--muted);
 }
@@ -353,13 +330,6 @@ footer {
   max-width: none;
   max-height: none;
 }
-.image-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-}
 .model-preview,
 .model-view {
   position: relative;
@@ -374,26 +344,9 @@ footer {
   display: flex;
   flex-direction: column;
 }
-.model-preview-layer[data-preparing] .model-view-controls,
 .model-preview-layer[data-preparing] .model-canvas,
 .model-preview-layer[data-preparing] .overlay[role='status'] {
   visibility: hidden;
-}
-.model-view-controls {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 8px;
-  border-bottom: 1px solid var(--border);
-}
-.model-view-controls .select-control {
-  flex: 0 1 116px;
-  margin-inline-end: 2px;
-}
-.model-view-controls .select-control select {
-  height: 32px;
-  padding-block: 4px;
 }
 .model-source-view {
   display: flex;
@@ -491,17 +444,13 @@ footer {
 .text-view-editable {
   gap: 6px;
 }
-.text-view-controls {
+.binary-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
-.text-view-controls input[type='search'] {
-  flex: 1 1 90px;
-  min-width: 0;
-}
-.text-view-controls input[type='number'] {
+.binary-controls input[type='number'] {
   width: 64px;
 }
 .binary-controls input[aria-label='Byte offset'] {
@@ -510,11 +459,8 @@ footer {
   max-width: 180px;
   font-family: var(--mono);
 }
-.text-view-controls .previous svg {
+.binary-controls .previous svg {
   transform: rotate(180deg);
-}
-.text-view-controls [aria-pressed='true'] {
-  background: var(--hover);
 }
 .raw-preview[data-wrap] {
   white-space: pre-wrap;
@@ -523,34 +469,6 @@ footer {
 .raw-preview mark {
   color: inherit;
   background: color-mix(in srgb, var(--accent) 30%, var(--panel));
-}
-.save-status {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  min-height: 16px;
-  padding-inline: 2px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 16px;
-  white-space: nowrap;
-}
-.save-status-icon {
-  flex-shrink: 0;
-}
-.save-status-icon .icon {
-  width: 14px;
-  height: 14px;
-}
-.save-status[data-saving] .save-status-icon {
-  animation: save-status-spin 0.8s linear infinite;
-}
-@keyframes save-status-spin {
-  to {
-    transform: rotate(1turn);
-  }
 }
 .message-player {
   display: flex;
@@ -702,7 +620,7 @@ footer {
   font-variant-numeric: tabular-nums;
 }
 .mcap-plot-reading {
-  margin-block: 4px 8px;
+  margin-block: 6px;
 }
 .mcap-plot-value {
   margin-inline-start: auto;
@@ -1057,6 +975,7 @@ td[title] {
   color: var(--muted);
 }
 .file-entries {
+  flex: 1;
   min-height: 0;
   overflow: auto;
   margin: 0 -3px;
@@ -1094,7 +1013,7 @@ td[title] {
 @container (max-width:600px) {
   .container-layout {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: fit-content(min(32%, 174px)) minmax(0, 1fr);
+    grid-template-rows: clamp(112px, 32%, 174px) minmax(0, 1fr);
   }
   .file-list {
     border-right: 0;

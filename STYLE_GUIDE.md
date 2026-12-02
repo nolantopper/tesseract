@@ -6,9 +6,9 @@ Tesseract should feel at home in the Codex side panel. Give the artifact the mos
 
 - Use Codex’s native breadcrumbs for file identity. Omit an internal header, filename, format badge, and open-file button once a file is displayed. Keep the file picker in the empty state and allow drag and drop.
 - Share context through double-clicks. Keep fullscreen on the expand control and its keyboard shortcut. Float the save-copy icon over the preview only when edits can be exported. Omit model dimensions and the file-size footer.
-- Start file edits from chat. Let users type directly in writable text previews. Autosave text after a short pause and other writable file edits once the edited preview loads. Use the shared autosave status and keep the preview the same size as the status changes. Show write errors near the preview.
-- Let 3D models fill the available panel. Use the host background directly and keep camera controls off the canvas.
-- Put the preview first. Place view selection above it, direct controls below it, and technical details farther down. Use spacing and subtle dividers to group related elements. Reserve raised surfaces for menus and floating controls.
+- Start file edits from chat. Let users type directly in writable text previews. Autosave text after a short pause and other writable file edits once the edited preview loads. Keep routine autosaves quiet. Report agent edit save failures and read-only access in chat. Show errors from typing directly in the preview next to the text editor.
+- Let 3D models fill the available panel. Use the host background directly and use gestures, keyboard shortcuts, and chat for camera controls.
+- Put the preview first. Place file navigation and playback below the preview, and technical details farther down. Use spacing and subtle dividers to group related elements. Reserve raised surfaces for menus and floating controls.
 - Put the title first inside titled preview panes, using the same header for video, graphs, and messages. Use the browser’s native controls for audio and video. In MCAP, use the same preview height and playhead for video and graphs. Give multiple panes one playback control.
 - Use compact panes for an MCAP topic overview. Keep its playback control within reach while the pane grid scrolls.
 - Highlight the displayed topics in the table below. Keep the layout when a displayed topic is selected again. Keep fields, values, and axes readable at narrow widths. Double-click a frame, graph point, or timeline position to share its exact recording timestamp.

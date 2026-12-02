@@ -5,7 +5,7 @@ import { Icon } from '../Icon';
 import { lastIndexAtOrBefore, recordingRange, recordingTimestamp } from './playback-view';
 import { usePreviewCommand } from './preview-command';
 import { ArrayView } from './ArrayView';
-import { ReadonlyTextPreview } from './TextViewControls';
+import { ReadonlyTextPreview } from './TextPreview';
 import dataWorkerUrl from './data.worker?worker&url';
 
 function formatTime(nanoseconds: bigint, showTenths: boolean) {

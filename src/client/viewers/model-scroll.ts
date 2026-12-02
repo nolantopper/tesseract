@@ -1,4 +1,9 @@
-import { Vector3, type PerspectiveCamera } from 'three';
+import { MathUtils, Vector3, type PerspectiveCamera } from 'three';
+
+export const wheelScrollGain = 0.00104;
+export const wheelEasingMs = 80;
+const interiorScrollScale = 0.0006 / wheelScrollGain;
+const wallScrollScale = 0.00024 / wheelScrollGain;
 
 export function scrollModelCamera(
   camera: PerspectiveCamera,
@@ -16,8 +21,20 @@ export function scrollModelCamera(
   target.copy(camera.position).addScaledVector(forward, distance);
 }
 
-export function surfaceScrollScale(distance: number, range: number) {
-  if (distance >= range || range <= 0) return 1;
-  const t = Math.max(0, distance / range);
-  return 0.25 + 0.75 * t * t * (3 - 2 * t);
+export function scrollSurfaceClearance(distance: number, range: number) {
+  return MathUtils.smoothstep(distance, 0, range);
+}
+
+export function recoverScrollClearance(clearance: number, elapsedMs: number) {
+  return Math.min(1, clearance + elapsedMs / wheelEasingMs);
+}
+
+export function scrollTravelScale(
+  clearance: number,
+  distanceOutsideBounds: number,
+  transitionRange: number,
+) {
+  const exterior = MathUtils.smoothstep(distanceOutsideBounds, 0, transitionRange);
+  const openSpaceScale = MathUtils.lerp(interiorScrollScale, 1, exterior);
+  return MathUtils.lerp(wallScrollScale, openSpaceScale, clearance);
 }
