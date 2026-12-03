@@ -1206,7 +1206,12 @@ function ModelScene({
           canvas.height = Math.max(1, Math.round(original.height * scale));
           const context = canvas.getContext('2d');
           if (!context) return;
-          context.fillStyle = getComputedStyle(document.documentElement).backgroundColor;
+          // The page is transparent, so resolve the host surface color for the opaque JPEG.
+          const surface = document.createElement('i');
+          surface.style.background = 'var(--bg)';
+          host.append(surface);
+          context.fillStyle = getComputedStyle(surface).backgroundColor;
+          surface.remove();
           context.fillRect(0, 0, canvas.width, canvas.height);
           context.drawImage(original, 0, 0, canvas.width, canvas.height);
           const overlay = axes.canvas();

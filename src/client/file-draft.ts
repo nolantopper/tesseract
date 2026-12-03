@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type { Artifact } from '../shared/types';
 import {
+  claudeHost,
   canDownloadArtifact,
   canSaveFile,
   canSaveWorkspaceFile,
@@ -284,7 +285,11 @@ export function useFileDraft(
             draft.workspaceGrant = workspaceGrant;
           }
           if (!(workspaceGrant || canSaveFile(target)))
-            throw new Error('Open the original in a writable Codex file tab or save a copy.');
+            throw new Error(
+              claudeHost
+                ? 'Open the original from a workspace folder or save a copy.'
+                : 'Open the original in a writable Codex file tab or save a copy.',
+            );
           const closeDraft = () => {
             if (savedDraft.current === draft) savedDraft.current = undefined;
             if (active.current.draft === draft) {

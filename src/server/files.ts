@@ -8,11 +8,37 @@ function containsPath(root: string, target: string) {
 }
 
 export class FileAccess {
+  private hostRoots: string[] = [];
+  private hostRootsLoading: Promise<void> = Promise.resolve();
   constructor(
-    readonly roots: string[],
+    private readonly configuredRoots: string[],
     readonly writableFiles = new Set<string>(),
     private readonly previewOnlyRoots: string[] = [],
   ) {}
+  get roots() {
+    return [...this.configuredRoots, ...this.hostRoots];
+  }
+  // Folders the host says the session works in. Anything that is not an existing folder is
+  // dropped, and path checks wait for a listing that is still running.
+  loadHostRoots(list: () => Promise<string[]>) {
+    this.hostRootsLoading = (async () => {
+      try {
+        const resolved = await Promise.all(
+          (await list()).slice(0, 32).map(async (folder) => {
+            try {
+              const real = await realpath(folder);
+              return (await pathStat(real)).isDirectory() ? real : undefined;
+            } catch {
+              return undefined;
+            }
+          }),
+        );
+        this.hostRoots = [...new Set(resolved.filter((root) => root !== undefined))];
+      } catch {
+        // Keep the folders already known when the host does not answer.
+      }
+    })();
+  }
   static async create(
     roots: string[],
     writableFiles: string[] = [],
@@ -44,6 +70,7 @@ export class FileAccess {
     );
   }
   private async resolve(input: string, kind: 'File' | 'Folder') {
+    await this.hostRootsLoading;
     const roots = path.isAbsolute(input) ? [path.parse(input).root] : this.roots;
     let missingError: NodeJS.ErrnoException | undefined;
     for (const [index, root] of roots.entries()) {

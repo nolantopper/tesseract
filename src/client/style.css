@@ -19,6 +19,10 @@
   color: var(--text);
   background: var(--bg);
 }
+/* Claude shows a preview inline and in its side panel, on different surfaces. Let its own show through. */
+:root[data-host='claude'] {
+  background: transparent;
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     --bg-fallback: #212121;

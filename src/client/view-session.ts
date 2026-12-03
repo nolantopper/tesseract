@@ -34,6 +34,8 @@ type Session = {
   item?: SharedItem;
   itemImage?: string;
   chatAttached?: boolean;
+  consumed?: boolean;
+  viewId?: string;
   contextRequest?: object;
   sharing?: object;
   contextVersion: number;
@@ -289,6 +291,8 @@ export function useSharedView(
   const detach = useCallback(() => {
     session.contextVersion++;
     session.chatAttached = false;
+    session.consumed = false;
+    session.viewId = undefined;
     session.sharedSelection = undefined;
     session.timeImage = undefined;
     session.item = undefined;
@@ -301,6 +305,16 @@ export function useSharedView(
     if (session.pendingCommand && !session.pendingCommand.complete)
       clearCommand(session.pendingCommand.id);
   }, [session, confirmChatSelection, clearCommand]);
+  // The chat has read this share. Drop what the person sees and what the next message would carry,
+  // and keep the view and its selection so the chat can still change or measure it.
+  const consume = useCallback(() => {
+    session.consumed = true;
+    session.chatAttached = false;
+    session.contextRequest = undefined;
+    session.clearSelectionRef.current?.();
+    confirmChatSelection(undefined);
+    void clearChatContext().catch(() => {});
+  }, [session, confirmChatSelection]);
   useEffect(() => {
     const removed = () => {
       if (session.chatAttached || session.sharing) detach();
@@ -343,11 +357,15 @@ export function useSharedView(
     if (!artifact) return;
     const sharing = {};
     const version = session.contextVersion;
+    // A share the chat already read is over, so this one starts on a new view with no earlier parts.
+    const fresh = session.consumed === true;
+    session.consumed = false;
+    const reuse = fresh ? undefined : identity;
     try {
       const selection = session.selection;
       if (isModel && selection?.parts) {
         const parts = new Map(
-          session.sharedSelection?.parts?.map((part) => [selectionKey(part), part]),
+          fresh ? [] : session.sharedSelection?.parts?.map((part) => [selectionKey(part), part]),
         );
         const removing =
           toggleId !== undefined &&
@@ -376,7 +394,7 @@ export function useSharedView(
       }
       session.sharing = sharing;
       if (
-        identity &&
+        reuse &&
         session.chatAttached &&
         (isModel || session.item || session.sharedSelection?.kind === 'time')
       ) {
@@ -386,7 +404,7 @@ export function useSharedView(
       }
       const content = snapshot(artifact, session);
       const image = capture(session);
-      const published = identity ?? (await shareView(artifact, content, image));
+      const published = reuse ?? (await shareView(artifact, content, image));
       if (!session.active || version !== session.contextVersion) {
         await closeView(published);
         return;
@@ -397,11 +415,12 @@ export function useSharedView(
         return;
       }
       session.chatAttached = added;
+      session.viewId = published.viewId;
       if (added) confirmChatSelection(content.selected);
       setShare({
         session,
         identity: published,
-        snapshot: initialSnapshot ?? JSON.stringify(content),
+        snapshot: (reuse && initialSnapshot) ?? JSON.stringify(content),
         reference: added ? undefined : `Tesseract preview ${JSON.stringify(published)}`,
       });
     } catch (error) {
@@ -458,12 +477,25 @@ export function useSharedView(
         const refreshImage = sharesSelection && (changed || needsContext);
         const image = refreshImage ? capture(session) : session.image;
         const result = session.result;
-        const nextCommand = await syncView(
-          identity,
-          changed || refreshImage ? content : undefined,
-          result,
-          image,
-        );
+        const {
+          command: nextCommand,
+          consumed,
+          release,
+        } = await syncView(identity, changed || refreshImage ? content : undefined, result, image);
+        if (active && release) {
+          void clearChatContext().catch(() => {});
+          detach();
+          return;
+        }
+        // A poll for a view that a newer share replaced must not clear the newer one.
+        if (
+          active &&
+          consumed &&
+          !session.consumed &&
+          !session.sharing &&
+          session.viewId === identity.viewId
+        )
+          consume();
         sent = serialized;
         if (session.result === result) {
           session.result = undefined;
@@ -520,6 +552,8 @@ export function useSharedView(
   }, [
     artifact,
     confirmChatSelection,
+    consume,
+    detach,
     identity,
     initialSnapshot,
     isModel,

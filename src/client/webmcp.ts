@@ -3,12 +3,15 @@ import { z } from 'zod';
 import type { Artifact } from '../shared/types';
 import { previewViewAction, type ViewAction, type ViewSnapshot } from '../shared/view';
 import {
+  claudeHost,
+  claudeHostEvent,
   canDownloadArtifact,
   canSaveFile,
   downloadArtifact,
   encodeBytes,
   openPath,
   patchHostFile,
+  pollPanelCall,
   readBytes,
   readRange,
 } from './backend';
@@ -195,7 +198,6 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       registerTool: (tool: SiteTool, options: { signal: AbortSignal }) => void | Promise<void>;
     };
   };
-  if (typeof modelContext?.registerTool !== 'function') return;
 
   async function withFile(
     key: z.infer<typeof fileIdentity>,
@@ -565,15 +567,88 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       },
     },
   ];
-  for (const tool of tools) {
-    void Promise.resolve()
-      .then(() => {
-        if (!registration.signal.aborted)
-          return modelContext.registerTool(tool, { signal: registration.signal });
-      })
-      .catch((error) => {
-        if (!registration.signal.aborted) console.warn('Could not register Tesseract tool.', error);
-      });
-  }
-  return () => registration.abort();
+  // The viewer learns that Claude is its host from the server's first answer, so serving starts
+  // then. The in-place patch needs a Codex file tab, so Claude is not offered it.
+  let stopServing = () => {};
+  const serve = () => {
+    stopServing = servePanelTools(
+      tools.filter(({ name }) => name !== 'tesseract_patch_file'),
+      getPanel,
+    );
+  };
+  if (claudeHost) serve();
+  else window.addEventListener(claudeHostEvent, serve, { once: true });
+  if (typeof modelContext?.registerTool === 'function')
+    for (const tool of tools) {
+      void Promise.resolve()
+        .then(() => {
+          if (!registration.signal.aborted)
+            return modelContext.registerTool(tool, { signal: registration.signal });
+        })
+        .catch((error) => {
+          if (!registration.signal.aborted)
+            console.warn('Could not register Tesseract tool.', error);
+        });
+    }
+  return () => {
+    registration.abort();
+    window.removeEventListener(claudeHostEvent, serve);
+    stopServing();
+  };
+}
+
+// Claude cannot see page-registered tools, so it reaches the same tools through the server, which
+// hands this panel one call at a time.
+function servePanelTools(tools: SiteTool[], getPanel: () => LivePanel | undefined) {
+  const panelId = crypto.randomUUID();
+  const stopped = new AbortController();
+  let busy = false;
+  let done: { id: string; value: unknown } | undefined;
+  const run = async (name: string, input: unknown) => {
+    if (name === 'tesseract_list_tools') {
+      // The schemas are most of the listing, so one is sent only when its tool is named.
+      const wanted = (input as { name?: unknown } | null)?.name;
+      const listed = wanted === undefined ? tools : tools.filter((tool) => tool.name === wanted);
+      if (!listed.length) return { error: 'Unknown panel tool. Call tesseract_list_tools.' };
+      return {
+        tools: listed.map(({ name, description, inputSchema, annotations }) => ({
+          name,
+          description,
+          readOnly: annotations.readOnlyHint,
+          ...(wanted !== undefined && { inputSchema }),
+        })),
+      };
+    }
+    const tool = tools.find((candidate) => candidate.name === name);
+    if (!tool) return { error: 'Unknown panel tool. Call tesseract_list_tools.' };
+    try {
+      const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(50_000)]);
+      return (await tool.execute(input, { signal })) ?? null;
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : 'The panel tool failed.' };
+    }
+  };
+  const poll = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      for (;;) {
+        const call = await pollPanelCall(panelId, getPanel()?.artifact.id, done, stopped.signal);
+        done = undefined;
+        if (!call || stopped.signal.aborted) break;
+        done = { id: call.id, value: await run(call.name, call.arguments) };
+      }
+    } catch {
+      // The host is not connected yet or the server restarted. The next tick retries.
+    } finally {
+      busy = false;
+    }
+  };
+  // shortcut: a one-second poll per open panel, switch to a held request if idle panels get costly.
+  const timer = window.setInterval(() => void poll(), 1000);
+  void poll();
+  return () => {
+    stopped.abort();
+    window.clearInterval(timer);
+  };
 }

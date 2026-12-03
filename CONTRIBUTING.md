@@ -38,6 +38,8 @@ Run `npm run release` on the target platform to build a ZIP for that operating s
 
 From the source checkout, run `node scripts/check-release.mjs /path/to/extracted/tesseract` to repeat the unpacked server check on the target platform.
 
+The same run writes `tesseract-<version>.mcpb`, the Claude Desktop extension, and its checksum. It uses Claude’s own Node.js, so one file serves every platform. Attach it to the release with the ZIP. Before publishing, open it with Claude Desktop, fully restart Claude, and repeat checks 1 and 3 below in the Code tab.
+
 Before publishing the Apple silicon ZIP, install that ZIP on a clean Codex Desktop setup using the [desktop instructions](README.md#install-in-codex-desktop). Repeat the checks after upgrading from the previous public version when one is available.
 
 1. Open [the bench vise fixture](test/fixtures/artifacts/bench-vise.glb) in Tesseract. Orbit the model and double-click a part. Confirm the selected part appears in chat context.
