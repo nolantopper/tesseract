@@ -29,6 +29,7 @@ import {
   type ViewIdentity,
 } from '../shared/view.js';
 import { SharedViews } from './views.js';
+import { PanelCalls } from './panel-calls.js';
 import { convertMedia, mediaInputLimit } from './media.js';
 import { pickLocalFile } from './file-picker.js';
 
@@ -496,6 +497,77 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string, pick
         return { commandId: views.queue(identity, action).id, status: 'queued' };
       }),
   );
+  const panels = new PanelCalls();
+  registerAppTool(
+    server,
+    'artifact_panel_poll',
+    {
+      description: 'Report a finished panel tool call and take the next one for this panel.',
+      inputSchema: z.strictObject({
+        panelId: z.uuid(),
+        artifactId: z.string().min(1).max(200).optional(),
+        result: z.strictObject({ id: z.uuid(), value: z.unknown() }).optional(),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    ({ panelId, artifactId, result }) => run(async () => panels.poll(panelId, artifactId, result)),
+  );
+  // Keep in step with the tools marked readOnlyHint in src/client/webmcp.ts.
+  const panelReadTools = new Set([
+    'tesseract_list_tools',
+    'tesseract_read_view',
+    'tesseract_read_file_bytes',
+    'tesseract_measure_faces',
+    'tesseract_inspect_stl',
+    'tesseract_list_usd_materials',
+    'tesseract_inspect_usd_mesh',
+  ]);
+  const panelImage = z.object({
+    structuredContent: z.record(z.string(), z.unknown()),
+    content: z.array(
+      z.object({ type: z.literal('image'), mimeType: z.string(), data: z.string() }),
+    ),
+  });
+  for (const edits of [false, true]) {
+    server.registerTool(
+      edits ? 'artifact_panel_edit' : 'artifact_panel_read',
+      {
+        description: edits
+          ? 'Run a tool in the open Tesseract panel that changes the preview or the file: tesseract_change_view, tesseract_open_xml_source, tesseract_stage_fast_edit, tesseract_stage_byte_edits, tesseract_stage_file_replacement, tesseract_finish_file_edit, tesseract_export_stl_split, tesseract_export_step_mesh, or tesseract_patch_file. A staged edit with saveToOriginal=true writes the file on disk. Get each tool’s input schema from tesseract_list_tools with artifact_panel_read, and the artifact ID and revision from tesseract_read_view.'
+          : 'Run a read-only tool in the open Tesseract panel: tesseract_list_tools, tesseract_read_view, tesseract_read_file_bytes, tesseract_measure_faces, tesseract_inspect_stl, tesseract_list_usd_materials, or tesseract_inspect_usd_mesh. Call tesseract_list_tools first for every panel tool’s description and input schema. Pass the artifactId from artifact_open to choose the panel showing that file. Without it the newest open panel answers.',
+        inputSchema: z.strictObject({
+          name: z.string().regex(/^tesseract_[a-z_]{1,48}$/),
+          arguments: z.record(z.string(), z.unknown()).optional(),
+          artifactId: z.string().min(1).max(200).optional(),
+        }),
+        annotations: edits
+          ? { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+          : readOnly,
+      },
+      async ({ name, arguments: args = {}, artifactId }, { mcpReq: { signal } }) => {
+        try {
+          if (!edits && !panelReadTools.has(name))
+            throw new Error(`${name} is not read-only. Use artifact_panel_edit.`);
+          if (JSON.stringify(args).length > 64 * 1024)
+            throw new Error('Panel tool arguments are limited to 64 KiB.');
+          const value = await panels.call(name, args, artifactId, signal);
+          const image = panelImage.safeParse(value);
+          if (image.success) {
+            const response = result(image.data.structuredContent);
+            return { ...response, content: [...response.content, ...image.data.content] };
+          }
+          const data =
+            value && typeof value === 'object' && !Array.isArray(value)
+              ? (value as Record<string, unknown>)
+              : { result: value };
+          if (typeof data.error === 'string') throw new Error(data.error);
+          return result(data);
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    );
+  }
   registerAppTool(
     server,
     'artifact_cad_decoder',

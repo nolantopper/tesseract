@@ -9,6 +9,7 @@ import {
   encodeBytes,
   openPath,
   patchHostFile,
+  pollPanelCall,
   readBytes,
   readRange,
 } from './backend';
@@ -195,7 +196,6 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       registerTool: (tool: SiteTool, options: { signal: AbortSignal }) => void | Promise<void>;
     };
   };
-  if (typeof modelContext?.registerTool !== 'function') return;
 
   async function withFile(
     key: z.infer<typeof fileIdentity>,
@@ -565,15 +565,72 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       },
     },
   ];
-  for (const tool of tools) {
-    void Promise.resolve()
-      .then(() => {
-        if (!registration.signal.aborted)
-          return modelContext.registerTool(tool, { signal: registration.signal });
-      })
-      .catch((error) => {
-        if (!registration.signal.aborted) console.warn('Could not register Tesseract tool.', error);
-      });
-  }
-  return () => registration.abort();
+  const stopServing = servePanelTools(tools, getPanel);
+  if (typeof modelContext?.registerTool === 'function')
+    for (const tool of tools) {
+      void Promise.resolve()
+        .then(() => {
+          if (!registration.signal.aborted)
+            return modelContext.registerTool(tool, { signal: registration.signal });
+        })
+        .catch((error) => {
+          if (!registration.signal.aborted)
+            console.warn('Could not register Tesseract tool.', error);
+        });
+    }
+  return () => {
+    registration.abort();
+    stopServing();
+  };
+}
+
+// Hosts without page-registered tools reach the same tools through the server, which hands this
+// panel one call at a time.
+function servePanelTools(tools: SiteTool[], getPanel: () => LivePanel | undefined) {
+  const panelId = crypto.randomUUID();
+  const stopped = new AbortController();
+  let busy = false;
+  let done: { id: string; value: unknown } | undefined;
+  const run = async (name: string, input: unknown) => {
+    if (name === 'tesseract_list_tools')
+      return {
+        tools: tools.map(({ name, description, inputSchema, annotations }) => ({
+          name,
+          description,
+          inputSchema,
+          readOnly: annotations.readOnlyHint,
+        })),
+      };
+    const tool = tools.find((candidate) => candidate.name === name);
+    if (!tool) return { error: 'Unknown panel tool. Call tesseract_list_tools.' };
+    try {
+      const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(50_000)]);
+      return (await tool.execute(input, { signal })) ?? null;
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : 'The panel tool failed.' };
+    }
+  };
+  const poll = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      for (;;) {
+        const call = await pollPanelCall(panelId, getPanel()?.artifact.id, done, stopped.signal);
+        done = undefined;
+        if (!call || stopped.signal.aborted) break;
+        done = { id: call.id, value: await run(call.name, call.arguments) };
+      }
+    } catch {
+      // The host is not connected yet or the server restarted. The next tick retries.
+    } finally {
+      busy = false;
+    }
+  };
+  // shortcut: a one-second poll per open panel, switch to a held request if idle panels get costly.
+  const timer = window.setInterval(() => void poll(), 1000);
+  void poll();
+  return () => {
+    stopped.abort();
+    window.clearInterval(timer);
+  };
 }

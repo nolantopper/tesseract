@@ -475,6 +475,20 @@ export async function syncView(
   return { command, release: release === true };
 }
 
+export async function pollPanelCall(
+  panelId: string,
+  artifactId?: string,
+  result?: { id: string; value: unknown },
+  signal?: AbortSignal,
+) {
+  const response = await tool('artifact_panel_poll', { panelId, artifactId, result }, signal);
+  return z
+    .object({
+      call: z.object({ id: z.string(), name: z.string(), arguments: z.unknown() }).nullable(),
+    })
+    .parse(response).call;
+}
+
 export async function closeView(view: ViewIdentity) {
   await tool('artifact_close_view', view);
 }
