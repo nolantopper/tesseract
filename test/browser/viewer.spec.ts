@@ -2606,6 +2606,10 @@ test('Codex gets none of the Claude-only behaviour', async ({ page }) => {
   expect(await ui(claudeClient)).toEqual(
     expect.objectContaining({ prefersBorder: false, preferredDisplayMode: 'sidebar' }),
   );
+  const page_ = async (mcp: Client) =>
+    ((await mcp.readResource({ uri: RESOURCE_URI })).contents[0] as { text: string }).text;
+  expect(await page_(client)).not.toContain('tesseractHost="claude"');
+  expect(await page_(claudeClient)).toContain('<script>window.tesseractHost="claude"</script>');
   expect(await names(client)).not.toEqual(expect.arrayContaining(['artifact_panel_poll']));
   expect(await names(client)).not.toEqual(expect.arrayContaining(['artifact_panel_read']));
   expect(await names(claudeClient)).toEqual(

@@ -83,8 +83,10 @@ let hostFile:
 let hostWatch:
   { uri: string; supported: Promise<boolean>; subscribed: boolean; changed: boolean } | undefined;
 export const artifactChangedEvent = 'tesseract-artifact-changed';
-// The Claude package's server says so in its answers. Everything specific to Claude keys off this.
-export let claudeHost = false;
+// The Claude package's server says so, in a script it adds to this page and again in its answers
+// in case a host drops the script. Everything specific to Claude keys off this.
+export let claudeHost = (window as { tesseractHost?: unknown }).tesseractHost === 'claude';
+if (claudeHost) document.documentElement.dataset.host = 'claude';
 export const claudeHostEvent = 'tesseract-claude-host';
 export const assistantName = () => (claudeHost ? 'Claude' : 'Codex');
 function noteHost(response: unknown) {
@@ -159,7 +161,13 @@ export async function connect(
   const { App, applyHostStyleVariables } = await import('@modelcontextprotocol/ext-apps');
   const app = new App(
     { name: 'Tesseract', version },
-    { availableDisplayModes: ['inline', 'fullscreen'] },
+    {
+      availableDisplayModes: ['inline', 'fullscreen'],
+      // Claude opens an app that prefers the sidebar in its side panel instead of the chat.
+      ...(claudeHost && {
+        experimental: { 'anthropic/displayModes': { preferredDisplayMode: 'sidebar' } },
+      }),
+    },
   );
   bridge = app;
   let pendingRestore: AbortController | undefined;

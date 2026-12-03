@@ -34,6 +34,12 @@ import { convertMedia, mediaInputLimit } from './media.js';
 import { pickLocalFile } from './file-picker.js';
 
 export const RESOURCE_URI = 'ui://tesseract/viewer.html';
+// Tells the viewer page, before any of its code runs, that Claude is its host.
+function markClaudeHost(html: string) {
+  const marked = html.replace('<head>', '<head><script>window.tesseractHost="claude"</script>');
+  if (marked === html) throw new Error('The viewer page has no <head> tag to mark.');
+  return marked;
+}
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const compress = promisify(gzip);
 const [whiteIcon, darkIcon] = await Promise.all(
@@ -688,7 +694,9 @@ export function createMcpServer(
         {
           uri: RESOURCE_URI,
           mimeType: RESOURCE_MIME_TYPE,
-          text: await readFile(embeddedFile, 'utf8'),
+          text: claude
+            ? markClaudeHost(await readFile(embeddedFile, 'utf8'))
+            : await readFile(embeddedFile, 'utf8'),
           _meta: {
             'openai/ui': { availableDisplayModes: ['inline', 'fullscreen'] },
             ui: {
