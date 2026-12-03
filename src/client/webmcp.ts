@@ -605,15 +605,20 @@ function servePanelTools(tools: SiteTool[], getPanel: () => LivePanel | undefine
   let busy = false;
   let done: { id: string; value: unknown } | undefined;
   const run = async (name: string, input: unknown) => {
-    if (name === 'tesseract_list_tools')
+    if (name === 'tesseract_list_tools') {
+      // The schemas are most of the listing, so one is sent only when its tool is named.
+      const wanted = (input as { name?: unknown } | null)?.name;
+      const listed = wanted === undefined ? tools : tools.filter((tool) => tool.name === wanted);
+      if (!listed.length) return { error: 'Unknown panel tool. Call tesseract_list_tools.' };
       return {
-        tools: tools.map(({ name, description, inputSchema, annotations }) => ({
+        tools: listed.map(({ name, description, inputSchema, annotations }) => ({
           name,
           description,
-          inputSchema,
           readOnly: annotations.readOnlyHint,
+          ...(wanted !== undefined && { inputSchema }),
         })),
       };
+    }
     const tool = tools.find((candidate) => candidate.name === name);
     if (!tool) return { error: 'Unknown panel tool. Call tesseract_list_tools.' };
     try {

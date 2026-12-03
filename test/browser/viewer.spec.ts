@@ -2645,6 +2645,18 @@ test('Claude reaches the panel tools through the server', async ({ page }) => {
   const names = (listed.structuredContent as any).tools.map(({ name }: { name: string }) => name);
   expect(names).toContain('tesseract_stage_fast_edit');
   expect(names).not.toContain('tesseract_patch_file');
+  expect((listed.structuredContent as any).tools[0]).not.toHaveProperty('inputSchema');
+  const one = await claudeClient.callTool({
+    name: 'artifact_panel_read',
+    arguments: {
+      name: 'tesseract_list_tools',
+      artifactId,
+      arguments: { name: 'tesseract_stage_fast_edit' },
+    },
+  });
+  expect((one.structuredContent as any).tools).toMatchObject([
+    { name: 'tesseract_stage_fast_edit', inputSchema: { type: 'object' } },
+  ]);
   expect((await panel('tesseract_read_view')).structuredContent).toMatchObject({ artifactId });
   expect((await panel('tesseract_stage_fast_edit')).isError).toBe(true);
 });
