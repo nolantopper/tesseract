@@ -538,7 +538,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_patch_file',
       description:
-        'Save a byte replacement to the current writable Codex file in place. Read its exact bytes and revision first. This writes to disk.',
+        'Save a byte replacement in place to a file open in a writable host file tab. Read its exact bytes and revision first. This writes to disk.',
       inputSchema: z.toJSONSchema(patchInput),
       annotations: { readOnlyHint: false, consequentialHint: true },
       async execute(input, options) {

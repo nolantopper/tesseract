@@ -133,7 +133,7 @@ function Viewer() {
       setError(
         textDirtyRef.current
           ? 'Save or revert your text changes before opening another file.'
-          : 'Ask Codex to finish or discard the open edit before opening another file.',
+          : 'Ask in chat to finish or discard the open edit before opening another file.',
       );
       return false;
     }

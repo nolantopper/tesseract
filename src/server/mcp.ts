@@ -191,7 +191,7 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string, pick
     {
       title: 'Open file with Tesseract',
       description:
-        'Preview a specialized artifact in the Codex file panel through the host resource bridge.',
+        'Preview a specialized artifact in the host file panel through the host resource bridge.',
       inputSchema: artifactFileInput,
       annotations: readOnly,
       _meta: {
@@ -222,7 +222,9 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string, pick
           .object({ path: z.string().min(1) })
           .safeParse(context.mcpReq._meta?.['openai/resource']);
         if (!resource.success)
-          throw new Error('Codex did not supply the opened file binding (openai/resource.path).');
+          throw new Error(
+            'The host did not supply the opened file binding (openai/resource.path).',
+          );
         // Preserve configured roots, canonicalization and regular-file checks.
         const artifact = await store.inspect(resource.data.path);
         return result({ artifact });

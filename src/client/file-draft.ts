@@ -284,7 +284,7 @@ export function useFileDraft(
             draft.workspaceGrant = workspaceGrant;
           }
           if (!(workspaceGrant || canSaveFile(target)))
-            throw new Error('Open the original in a writable Codex file tab or save a copy.');
+            throw new Error('Open the original as a writable workspace file or save a copy.');
           const closeDraft = () => {
             if (savedDraft.current === draft) savedDraft.current = undefined;
             if (active.current.draft === draft) {
