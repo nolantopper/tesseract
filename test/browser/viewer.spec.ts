@@ -2577,6 +2577,25 @@ test('unnamed parts keep their highlighted image current in chat and MCP', async
   expect((await getView(identity))?.snapshot).toMatchObject({ selected: { objectId: 'object-2' } });
 });
 
+test('a share is released after the chat reads it and goes quiet', async ({ page }) => {
+  test.setTimeout(60_000);
+  const input = { path: 'bench-vise.glb' };
+  const result = await client.callTool({ name: 'artifact_open', arguments: input });
+  const frame = await openEmbedded(page, { input, result, chatContext: true, imageContext: true });
+  const canvas = await frontView(frame);
+  const bounds = (await canvas.boundingBox())!;
+  await canvas.dblclick({ position: { x: bounds.width * 0.37, y: bounds.height * 0.46 } });
+  const identity = await readPanelReference(page, frame);
+  await expect(canvas).toHaveAttribute('data-chat-parts', 'object-1');
+  await getView(identity);
+  await expect(canvas).not.toHaveAttribute('data-chat-parts', /.+/, { timeout: 30_000 });
+  await expect(canvas).not.toHaveAttribute('data-selected-part', /.+/);
+  await expect(page.locator('html')).toHaveAttribute('data-chat-context', '');
+  expect((await client.callTool({ name: 'artifact_get_view', arguments: identity })).isError).toBe(
+    true,
+  );
+});
+
 for (const imageOnly of [false, true]) {
   test(`host × removal clears highlights for ${imageOnly ? 'an image block' : 'the whole context'}`, async ({
     page,
