@@ -1,6 +1,6 @@
 # Tesseract <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme-logo-dark.png"><img src="assets/readme-logo.png" align="right" width="32" height="40" alt=""></picture>
 
-Add an extra dimension to your agent. Explore 3D models, recordings, and more beside your Codex chat.
+Add an extra dimension to your agent. Explore 3D models, recordings, and more beside your Codex or Claude chat.
 
 ![Codex chat beside Tesseract, displaying the Smithsonian’s orange Bell X-1 aircraft scan](assets/preview.png)
 
@@ -27,7 +27,7 @@ To update, unzip the new download and replace the old `tesseract` folder at the 
 
 ## Install in Claude Desktop
 
-Tesseract also runs as a Claude Desktop extension, in chats and in the Code tab.
+Tesseract also runs in Claude Desktop’s Code tab as an extension.
 
 1. Download the `.mcpb` asset from the [latest release](https://github.com/nolantopper/tesseract/releases/latest) and open it with Claude Desktop.
 2. In the Code tab, Claude can open files in the session’s folder right away. To open files from other folders by name, or from a chat, open **Settings → Desktop app → Extensions**, choose **Tesseract**, then **Configure**, and add the folders. The file picker works without any.

@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Local artifact viewer and MCP App for Codex",
+  "description": "Local artifact viewer and MCP App for Codex and Claude",
   "engines": {
     "node": ">=22"
   },
