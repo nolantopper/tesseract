@@ -14,11 +14,15 @@ type SharedView = ViewIdentity & {
   imageMatchesSnapshot?: boolean;
   workspaceArtifactId?: string;
   lastSeen: number;
+  usedAt?: number;
   command?: ViewCommand;
   result?: ViewResult;
 };
 
 const viewTimeout = 2 * 60 * 1000;
+// shortcut: idle time after the chat last used a view stands in for a "message sent" signal,
+// which Claude's host does not give a panel. Replace it when a host reports that a share was sent.
+export const releaseAfter = 20 * 1000;
 
 export class SharedViews {
   private readonly views = new Map<string, SharedView>();
@@ -56,7 +60,9 @@ export class SharedViews {
   }
 
   read(identity: ViewIdentity) {
-    const { snapshot, image, imageMatchesSnapshot, command, result } = this.get(identity);
+    const view = this.get(identity);
+    view.usedAt = Date.now();
+    const { snapshot, image, imageMatchesSnapshot, command, result } = view;
     return {
       snapshot,
       image,
@@ -86,7 +92,10 @@ export class SharedViews {
       view.result = result;
       view.command = undefined;
     }
-    return { command: view.command ?? null };
+    // The chat read or changed this view and then went quiet, so the panel may drop the share.
+    const release =
+      !view.command && view.usedAt !== undefined && Date.now() - view.usedAt > releaseAfter;
+    return { command: view.command ?? null, ...(release && { release }) };
   }
 
   queue(identity: ViewIdentity, action: ViewAction): ViewCommand {
@@ -104,6 +113,7 @@ export class SharedViews {
       view.imageMatchesSnapshot = false;
     }
     view.command = { id: randomUUID(), action, ...(measurementFaces && { measurementFaces }) };
+    view.usedAt = Date.now();
     return view.command;
   }
 

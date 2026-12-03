@@ -469,7 +469,12 @@ export async function syncView(
   image?: string,
 ) {
   const response = await tool('artifact_sync_view', { ...view, snapshot, result, image });
-  return z.object({ command: viewCommand.nullable() }).parse(response).command;
+  const { command, release } = z
+    .object({ command: viewCommand.nullable(), release: z.literal(true).optional() })
+    .parse(response);
+  // A host that reports the context's lifecycle removes a sent share itself.
+  const hostRemoves = bridge?.getHostCapabilities()?.experimental?.['openai/modelContext'];
+  return { command, release: release === true && !hostRemoves };
 }
 
 export async function closeView(view: ViewIdentity) {

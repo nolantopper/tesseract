@@ -458,12 +458,17 @@ export function useSharedView(
         const refreshImage = sharesSelection && (changed || needsContext);
         const image = refreshImage ? capture(session) : session.image;
         const result = session.result;
-        const nextCommand = await syncView(
+        const { command: nextCommand, release } = await syncView(
           identity,
           changed || refreshImage ? content : undefined,
           result,
           image,
         );
+        if (active && release) {
+          void clearChatContext().catch(() => {});
+          detach();
+          return;
+        }
         sent = serialized;
         if (session.result === result) {
           session.result = undefined;
@@ -520,6 +525,7 @@ export function useSharedView(
   }, [
     artifact,
     confirmChatSelection,
+    detach,
     identity,
     initialSnapshot,
     isModel,
