@@ -2596,6 +2596,16 @@ test('unnamed parts keep their highlighted image current in chat and MCP', async
 
 test('Codex gets none of the Claude-only behaviour', async ({ page }) => {
   const names = async (mcp: Client) => (await mcp.listTools()).tools.map(({ name }) => name);
+  const ui = async (mcp: Client) =>
+    (await mcp.readResource({ uri: RESOURCE_URI })).contents[0]._meta?.ui as Record<
+      string,
+      unknown
+    >;
+  expect(await ui(client)).toEqual(expect.objectContaining({ prefersBorder: true }));
+  expect(await ui(client)).not.toHaveProperty('preferredDisplayMode');
+  expect(await ui(claudeClient)).toEqual(
+    expect.objectContaining({ prefersBorder: false, preferredDisplayMode: 'sidebar' }),
+  );
   expect(await names(client)).not.toEqual(expect.arrayContaining(['artifact_panel_poll']));
   expect(await names(client)).not.toEqual(expect.arrayContaining(['artifact_panel_read']));
   expect(await names(claudeClient)).toEqual(

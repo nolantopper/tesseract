@@ -693,6 +693,8 @@ export function createMcpServer(
             'openai/ui': { availableDisplayModes: ['inline', 'fullscreen'] },
             ui: {
               prefersBorder: !claude,
+              // Claude opens a preview in its side panel when the app asks for it here.
+              ...(claude && { preferredDisplayMode: 'sidebar' }),
               csp: { connectDomains: ['blob:', 'data:'], resourceDomains: ['blob:', 'data:'] },
             },
           },
