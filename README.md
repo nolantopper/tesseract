@@ -38,7 +38,7 @@ Tesseract also runs as a Claude Desktop extension, in chats and in the Code tab.
      claude plugin install tesseract@tesseract
    ```
 
-In Claude, ask **“Open Tesseract”** or ask Claude to open a file by name. Claude can read what you select or share, move the preview, and make the edits described below. A shared selection clears about 20 seconds after Claude last uses it. **Open with Tesseract** file tabs are available in Codex. The Claude Code terminal has no Tesseract panel.
+In Claude, ask **“Open Tesseract”** or ask Claude to open a file by name. Claude can read what you select or share, move the preview, and make the edits described below. A shared selection clears once Claude has read it. To move a preview into the side panel, use the arrow in its header row. **Open with Tesseract** file tabs are available in Codex. The Claude Code terminal has no Tesseract panel.
 
 ## Open a file
 
