@@ -21,6 +21,25 @@ const roots = [
   ...(values.root ?? []),
   ...positionals.filter((root) => root && !root.startsWith('${')),
 ];
-const store = new ArtifactStore(await FileAccess.create(roots, values['write-file']));
+const files = await FileAccess.create(roots, values['write-file']);
+const store = new ArtifactStore(files);
 const mcp = createMcpServer(store, resolve(dist, 'embedded/index.html'));
+// A host that reports its workspace folders saves the user from configuring them.
+// shortcut: roots/list only exists on 2025-era sessions, use an input-required roots request when
+// a host needs the 2026-07-28 protocol.
+const loadHostRoots = () => {
+  if (!mcp.server.getClientCapabilities()?.roots) return;
+  files.loadHostRoots(async () => {
+    const { roots } = await mcp.server.listRoots(undefined, { timeout: 3000 });
+    return roots.flatMap(({ uri }) => {
+      try {
+        return uri.startsWith('file://') ? [fileURLToPath(uri)] : [];
+      } catch {
+        return [];
+      }
+    });
+  });
+};
+mcp.server.oninitialized = loadHostRoots;
+mcp.server.setNotificationHandler('notifications/roots/list_changed', loadHostRoots);
 await mcp.connect(new StdioServerTransport());
