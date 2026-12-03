@@ -34,12 +34,6 @@ import { convertMedia, mediaInputLimit } from './media.js';
 import { pickLocalFile } from './file-picker.js';
 
 export const RESOURCE_URI = 'ui://tesseract/viewer.html';
-// Tells the viewer page that Claude is its host.
-function markClaudeHost(html: string) {
-  const marked = html.replace('<html lang="en">', '<html lang="en" data-host="claude">');
-  if (marked === html) throw new Error('The viewer page has no <html lang="en"> tag to mark.');
-  return marked;
-}
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const compress = promisify(gzip);
 const [whiteIcon, darkIcon] = await Promise.all(
@@ -303,7 +297,12 @@ export function createMcpServer(
       annotations: readOnly,
       _meta: { ui: { visibility: ['app'] } },
     },
-    ({ artifactId, path }) => run(async () => ({ artifact: await store.get(artifactId, path) })),
+    // Every open panel makes this call, so it is also how the viewer learns that Claude is its host.
+    ({ artifactId, path }) =>
+      run(async () => ({
+        artifact: await store.get(artifactId, path),
+        ...(claude && { host: 'claude' }),
+      })),
   );
   registerAppTool(
     server,
@@ -689,9 +688,7 @@ export function createMcpServer(
         {
           uri: RESOURCE_URI,
           mimeType: RESOURCE_MIME_TYPE,
-          text: claude
-            ? markClaudeHost(await readFile(embeddedFile, 'utf8'))
-            : await readFile(embeddedFile, 'utf8'),
+          text: await readFile(embeddedFile, 'utf8'),
           _meta: {
             'openai/ui': { availableDisplayModes: ['inline', 'fullscreen'] },
             ui: {

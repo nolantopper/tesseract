@@ -4,6 +4,7 @@ import type { Artifact } from '../shared/types';
 import { previewViewAction, type ViewAction, type ViewSnapshot } from '../shared/view';
 import {
   claudeHost,
+  claudeHostEvent,
   canDownloadArtifact,
   canSaveFile,
   downloadArtifact,
@@ -566,13 +567,17 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       },
     },
   ];
-  // The in-place patch needs a Codex file tab, so Claude is not offered it.
-  const stopServing = claudeHost
-    ? servePanelTools(
-        tools.filter(({ name }) => name !== 'tesseract_patch_file'),
-        getPanel,
-      )
-    : () => {};
+  // The viewer learns that Claude is its host from the server's first answer, so serving starts
+  // then. The in-place patch needs a Codex file tab, so Claude is not offered it.
+  let stopServing = () => {};
+  const serve = () => {
+    stopServing = servePanelTools(
+      tools.filter(({ name }) => name !== 'tesseract_patch_file'),
+      getPanel,
+    );
+  };
+  if (claudeHost) serve();
+  else window.addEventListener(claudeHostEvent, serve, { once: true });
   if (typeof modelContext?.registerTool === 'function')
     for (const tool of tools) {
       void Promise.resolve()
@@ -587,6 +592,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     }
   return () => {
     registration.abort();
+    window.removeEventListener(claudeHostEvent, serve);
     stopServing();
   };
 }

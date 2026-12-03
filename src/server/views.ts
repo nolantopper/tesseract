@@ -100,7 +100,13 @@ export class SharedViews {
       !view.command &&
       view.usedAt !== undefined &&
       Date.now() - view.usedAt > releaseAfter;
-    return { command: view.command ?? null, ...(release && { release }) };
+    // Once the chat has read a share, the panel stops showing it but keeps the view for follow-ups.
+    const consumed = this.releaseAfterUse && view.usedAt !== undefined;
+    return {
+      command: view.command ?? null,
+      ...(consumed && { consumed }),
+      ...(release && { release }),
+    };
   }
 
   queue(identity: ViewIdentity, action: ViewAction): ViewCommand {

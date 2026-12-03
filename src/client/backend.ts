@@ -83,9 +83,16 @@ let hostFile:
 let hostWatch:
   { uri: string; supported: Promise<boolean>; subscribed: boolean; changed: boolean } | undefined;
 export const artifactChangedEvent = 'tesseract-artifact-changed';
-// The Claude package's server marks the page. Everything specific to Claude keys off this.
-export const claudeHost = document.documentElement.dataset.host === 'claude';
-export const assistantName = claudeHost ? 'Claude' : 'Codex';
+// The Claude package's server says so in its answers. Everything specific to Claude keys off this.
+export let claudeHost = false;
+export const claudeHostEvent = 'tesseract-claude-host';
+export const assistantName = () => (claudeHost ? 'Claude' : 'Codex');
+function noteHost(response: unknown) {
+  if (claudeHost || (response as { host?: unknown } | undefined)?.host !== 'claude') return;
+  claudeHost = true;
+  document.documentElement.dataset.host = 'claude';
+  window.dispatchEvent(new Event(claudeHostEvent));
+}
 
 function stopWatchingHostFile() {
   const watch = hostWatch;
@@ -358,7 +365,7 @@ export async function toggleFullscreen() {
     return displayMode === 'fullscreen';
   const actual = await bridge.requestDisplayMode({ mode });
   displayMode = actual.mode;
-  if (actual.mode !== mode) throw new Error(`${assistantName} couldn’t change the display mode.`);
+  if (actual.mode !== mode) throw new Error(`${assistantName()} couldn’t change the display mode.`);
   return displayMode === 'fullscreen';
 }
 async function tool(
@@ -472,10 +479,13 @@ export async function syncView(
   image?: string,
 ) {
   const response = await tool('artifact_sync_view', { ...view, snapshot, result, image });
-  const { command, release } = z
-    .object({ command: viewCommand.nullable(), release: z.literal(true).optional() })
+  return z
+    .object({
+      command: viewCommand.nullable(),
+      consumed: z.literal(true).optional(),
+      release: z.literal(true).optional(),
+    })
     .parse(response);
-  return { command, release: release === true };
 }
 
 export async function pollPanelCall(
@@ -841,6 +851,7 @@ export async function state(
         { artifactId: artifact.id, path: artifact.path },
         signal,
       );
+      noteHost(result);
       const current = artifactResponse.parse(result).artifact;
       if (
         watch &&
