@@ -22,7 +22,7 @@
     "workspace_folders": {
       "type": "directory",
       "title": "Workspace folders",
-      "description": "Folders Claude can open files from by name. The file picker works without any.",
+      "description": "Extra folders Claude can open files from by name. A Code session’s own folder and the file picker work without any.",
       "multiple": true,
       "required": false
     }

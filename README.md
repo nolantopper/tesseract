@@ -30,7 +30,7 @@ To update, unzip the new download and replace the old `tesseract` folder at the 
 Tesseract also runs as a Claude Desktop extension, in chats and in the Code tab.
 
 1. Download the `.mcpb` asset from the [latest release](https://github.com/nolantopper/tesseract/releases/latest) and open it with Claude Desktop.
-2. Open **Settings → Desktop app → Extensions**, choose **Tesseract**, then **Configure**. Add the folders Claude can open files from by name. The file picker works without any.
+2. In the Code tab, Claude can open files in the session’s folder right away. To open files from other folders by name, or from a chat, open **Settings → Desktop app → Extensions**, choose **Tesseract**, then **Configure**, and add the folders. The file picker works without any.
 3. To add the Tesseract skill to Claude Code, paste this into Terminal.
 
    ```sh
@@ -38,7 +38,7 @@ Tesseract also runs as a Claude Desktop extension, in chats and in the Code tab.
      claude plugin install tesseract@tesseract
    ```
 
-In Claude, ask **“Open Tesseract”** or ask Claude to open a file from a configured folder. Claude can read what you select or share and move the preview. Claude changes a file with its own tools and Tesseract reloads it. **Open with Tesseract** file tabs and the draft, autosave, and fast edit flows below are available in Codex. The Claude Code terminal has no Tesseract panel.
+In Claude, ask **“Open Tesseract”** or ask Claude to open a file by name. Claude can read what you select or share, move the preview, and make the edits described below. A shared selection clears about 20 seconds after Claude last uses it. **Open with Tesseract** file tabs are available in Codex. The Claude Code terminal has no Tesseract panel.
 
 ## Open a file
 
