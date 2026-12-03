@@ -679,7 +679,7 @@ export function createMcpServer(store: ArtifactStore, embeddedFile: string, pick
           _meta: {
             'openai/ui': { availableDisplayModes: ['inline', 'fullscreen'] },
             ui: {
-              prefersBorder: true,
+              prefersBorder: false,
               csp: { connectDomains: ['blob:', 'data:'], resourceDomains: ['blob:', 'data:'] },
             },
           },

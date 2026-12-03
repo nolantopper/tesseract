@@ -17,7 +17,8 @@
   --radius: var(--border-radius-md, 8px);
   --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   color: var(--text);
-  background: var(--bg);
+  /* The host surface shows through, so the preview matches wherever the host places it. */
+  background: transparent;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {

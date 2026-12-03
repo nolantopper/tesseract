@@ -3240,7 +3240,8 @@ test('native panel shares timestamps from a narrow side panel', async ({ page })
       variables: { '--color-background-primary': '#fdfbf9', '--color-text-primary': '#252525' },
     },
   });
-  await expect(frame.locator('html')).toHaveCSS('background-color', 'rgb(253, 251, 249)');
+  await expect(frame.locator('html')).toHaveCSS('color', 'rgb(37, 37, 37)');
+  await expect(frame.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   const video = frame.getByLabel('Recorded camera video');
   await expect(video).toHaveJSProperty('controls', true);
   const side = frame.getByRole('button', { name: '/camera/side', exact: true });
