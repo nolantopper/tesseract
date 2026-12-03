@@ -42,13 +42,13 @@ In Claude, ask **“Open Tesseract”** or ask Claude to open a file by name. Cl
 
 ## Open a file
 
-Open a supported workspace file in Codex and choose **Open with Tesseract** when it appears.
+Ask your agent to open a file by name, or ask **“Open Tesseract”** and choose **Open file** or drop a file onto the panel. Claude can open files in the session’s folder. Codex can open files in a [configured folder](#workspace-access).
 
-If Codex opens the file in a built-in viewer or the option is missing, ask **“Open Tesseract”**. Choose **Open file** or drop a file onto the panel. You can also ask Codex to open a file by name from a [configured folder](#workspace-access).
+In Codex, you can also open a supported workspace file and choose **Open with Tesseract** when it appears. If Codex opens the file in a built-in viewer or the option is missing, ask **“Open Tesseract”**.
 
-## Work on a file with Codex
+## Work on a file with your agent
 
-- **Inspect a model.** Drag to orbit, right-drag to pan, and scroll to zoom. To frame the whole model again, ask Codex to fit it in the viewer. Shift-click several parts, then double-click one to share the group with Codex.
+- **Inspect a model.** Drag to orbit, right-drag to pan, and scroll to zoom. To frame the whole model again, ask your agent to fit it in the viewer. Shift-click several parts, then double-click one to share the group with chat.
 - **Explore a recording.** Open an MCAP file, choose a topic, and double-click a graph point, frame, or message to share that moment. Camera and graph panes use the same playhead.
 - **Browse a folder or ZIP.** Use breadcrumbs or arrow keys to open entries. For a scene with linked meshes or textures, open its containing folder or ZIP so Tesseract can find the other files.
 
@@ -56,7 +56,7 @@ If Codex opens the file in a built-in viewer or the option is missing, ask **“
 
 ## Edit the open file
 
-Describe the change in chat. For example, select a part and ask Codex to rename it. Tesseract previews the edit and autosaves to the original when it has write access. Say **“Show me a draft before saving”** to review it first. If the original changes or a save fails, you can still export the draft.
+Describe the change in chat. For example, select a part and ask your agent to rename it. Tesseract previews the edit and autosaves to the original when it has write access. Say **“Show me a draft before saving”** to review it first. If the original changes or a save fails, you can still export the draft.
 
 In a writable text preview, type directly and changes save after a short pause. For URDF or MuJoCo, ask **“Open this model as XML.”** Valid XML autosaves. Choose **Preview model** to return to 3D.
 
@@ -64,7 +64,7 @@ On macOS, choosing a file in the picker lets you edit it in the same tab. If you
 
 ## Formats, preview controls, and fast edits
 
-Tesseract previews 3D and CAD models, robotics recordings, images, audio, video, archives, maps, tables, and scientific data. You can ask Codex to rename a model part, trim a recording, change a table cell, or replace an archive entry. Available edits depend on the format.
+Tesseract previews 3D and CAD models, robotics recordings, images, audio, video, archives, maps, tables, and scientific data. You can ask your agent to rename a model part, trim a recording, change a table cell, or replace an archive entry. Available edits depend on the format.
 
 <details>
 <summary>Browse formats, controls, and supported edits</summary>
@@ -118,7 +118,7 @@ Tesseract previews 3D and CAD models, robotics recordings, images, audio, video,
 
 ## Workspace access
 
-Set up folder access if you want Codex to browse a folder or open its files by name. You can use the file picker right after installing Tesseract.
+In Codex, set up folder access if you want it to browse a folder or open its files by name. You can use the file picker right after installing Tesseract. In Claude, add folders in the extension’s settings as described in [Install in Claude Desktop](#install-in-claude-desktop).
 
 From the extracted `tesseract` folder, run these commands with your folder path.
 
@@ -133,7 +133,7 @@ To allow direct editing of a single file, use `--write-file "/full/path/to/file"
 
 ## Develop
 
-To build an install ZIP for your platform, use Node.js 22.12 or later and run `npm ci` followed by `npm run release` from a source checkout. The ZIP and its SHA-256 checksum are written to `release/`. Unzip it and run the two `codex` commands from the [installation steps](#install-in-codex-desktop) in the extracted `tesseract` folder.
+To build an install ZIP for your platform, use Node.js 22.12 or later and run `npm ci` followed by `npm run release` from a source checkout. The ZIP for Codex, the `.mcpb` extension for Claude, and their SHA-256 checksums are written to `release/`. For Codex, unzip the ZIP and run the two `codex` commands from the [installation steps](#install-in-codex-desktop) in the extracted `tesseract` folder. For Claude, open the `.mcpb` with Claude Desktop.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and how a file reaches its viewer.
 
