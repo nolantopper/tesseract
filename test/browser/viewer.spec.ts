@@ -2669,11 +2669,13 @@ test('Claude clears a share when the chat reads it and closes it once the chat g
   const result = await claudeClient.callTool({ name: 'artifact_open', arguments: input });
   const frame = await openEmbedded(
     page,
-    { input, result, chatContext: true, imageContext: true },
+    { input, result, chatContext: true, imageContext: true, fullscreen: true },
     claudeClient,
   );
   await expect(frame.locator('html')).toHaveAttribute('data-host', 'claude');
   await expect(frame.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // Claude moves a preview with its own header control, so the viewer offers no expand button.
+  await expect(frame.getByRole('button', { name: 'Enter fullscreen', exact: true })).toHaveCount(0);
   const canvas = await frontView(frame);
   const bounds = (await canvas.boundingBox())!;
   const fixed = { x: bounds.width * 0.37, y: bounds.height * 0.46 };

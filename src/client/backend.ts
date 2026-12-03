@@ -322,9 +322,10 @@ export async function connect(
     }
     const modes = app.getHostContext()?.availableDisplayModes;
     // Codex file panels already use "fullscreen" and cannot switch back to inline.
+    // Claude declines a preview's own request to move, so there its header control does the moving.
     onDisplayMode(
       displayMode === 'fullscreen',
-      Boolean(modes?.includes('inline') && modes.includes('fullscreen')),
+      !claudeHost && Boolean(modes?.includes('inline') && modes.includes('fullscreen')),
     );
     if (context?.theme) onTheme(context.theme);
     if (context?.styles?.variables) applyHostStyleVariables(context.styles.variables);
@@ -334,6 +335,9 @@ export async function connect(
     }
   };
   app.onhostcontextchanged = applyContext;
+  window.addEventListener(claudeHostEvent, () => applyContext(app.getHostContext()), {
+    once: true,
+  });
   app.onteardown = async () => {
     const controller = new AbortController();
     let timer: number | undefined;
