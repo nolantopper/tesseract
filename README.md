@@ -1,6 +1,6 @@
 # Tesseract <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme-logo-dark.png"><img src="assets/readme-logo.png" align="right" width="32" height="40" alt=""></picture>
 
-Tesseract adds an extra dimension to your agent. Explore 3D models, recordings, and more beside your Codex chat.
+Add an extra dimension to your agent. Explore 3D models, recordings, and more beside your Codex chat.
 
 ![Codex chat beside Tesseract, displaying the Smithsonian’s orange Bell X-1 aircraft scan](assets/preview.png)
 
