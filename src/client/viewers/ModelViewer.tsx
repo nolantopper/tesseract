@@ -6,7 +6,7 @@ import type {
   ModelViewAction,
   ModelViewPreset,
 } from '../../shared/view';
-import { createModelAxes } from './model-axes';
+import { axesLocation, createModelAxes } from './model-axes';
 import { partBounds } from './model-bounds';
 import {
   recoverScrollClearance,
@@ -1094,9 +1094,7 @@ function ModelScene({
         render();
         publishContext();
         if (placement === 'off') return 'Hidden model axes.';
-        return placement === 'corner'
-          ? 'Showing model axes in the top-right corner.'
-          : 'Showing model axes at the origin.';
+        return `Showing model axes ${axesLocation(placement)}.`;
       };
       changeModelView.current = (action) => {
         if (activePointer !== undefined)

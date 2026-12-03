@@ -11,9 +11,13 @@ export class FileAccess {
   constructor(
     readonly roots: string[],
     readonly writableFiles = new Set<string>(),
+    private readonly previewOnlyRoots: string[] = [],
   ) {}
-  static async create(roots: string[], writableFiles: string[] = []) {
-    if (!roots.length) throw new Error('At least one workspace folder is required.');
+  static async create(
+    roots: string[],
+    writableFiles: string[] = [],
+    previewOnlyRoots: string[] = [],
+  ) {
     const directories = await Promise.all(
       roots.map(async (root) => {
         const resolved = await realpath(root);
@@ -27,10 +31,20 @@ export class FileAccess {
       // Keep the configured canonical path even if the file is moved or deleted.
       return path.normalize(file);
     });
-    return new FileAccess(directories, new Set(files));
+    const protectedRoots = await Promise.all(
+      previewOnlyRoots.map((root) => realpath(root).catch(() => path.resolve(root))),
+    );
+    return new FileAccess(directories, new Set(files), protectedRoots);
+  }
+  canGrantWrite(file: string, picked = false) {
+    return (
+      this.writableFiles.has(file) ||
+      ((picked || this.roots.some((root) => containsPath(root, file))) &&
+        !this.previewOnlyRoots.some((root) => containsPath(root, file)))
+    );
   }
   private async resolve(input: string, kind: 'File' | 'Folder') {
-    const roots = path.isAbsolute(input) ? this.roots.slice(0, 1) : this.roots;
+    const roots = path.isAbsolute(input) ? [path.parse(input).root] : this.roots;
     let missingError: NodeJS.ErrnoException | undefined;
     for (const [index, root] of roots.entries()) {
       const candidate = path.resolve(root, input);
@@ -47,7 +61,12 @@ export class FileAccess {
         throw new Error(`${kind} is outside the configured workspace roots.`);
       return resolved;
     }
-    throw missingError ?? new Error('At least one workspace folder is required.');
+    throw (
+      missingError ??
+      new Error(
+        'No workspace folder is configured. Use the Tesseract file picker or configure a folder.',
+      )
+    );
   }
   async directory(input: string) {
     const resolved = await this.resolve(input, 'Folder');
@@ -78,7 +97,10 @@ export class FileAccess {
     };
   }
   async open(input: string) {
-    const resolved = await this.resolve(input, 'File');
+    return this.openCanonicalFile(await this.resolve(input, 'File'));
+  }
+  // Only call with a canonical path already approved by the workspace or native dialog.
+  async openCanonicalFile(resolved: string) {
     const handle = await open(
       resolved,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,

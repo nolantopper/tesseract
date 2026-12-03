@@ -44,7 +44,14 @@ const fileIdentity = z
     revision: z.string().min(1).max(200),
   })
   .strict();
+const saveToOriginal = z
+  .literal(true)
+  .optional()
+  .describe(
+    'Set true when the user asks to edit or save the original. Requests write access for this file and revision if needed.',
+  );
 const stagedFileIdentity = fileIdentity.extend({
+  saveToOriginal,
   previewOnly: z
     .boolean()
     .optional()
@@ -88,6 +95,7 @@ const stlPlane = z.discriminatedUnion('kind', [
 ]);
 const stlSplitInput = fileIdentity.extend({ plane: stlPlane });
 const finishEditInput = fileIdentity.extend({
+  saveToOriginal,
   decision: z
     .enum(['save', 'copy', 'discard'])
     .optional()
@@ -130,6 +138,7 @@ function readPanel(panel: LivePanel, includeImage?: boolean) {
       canCopy: draft?.canCopy ?? canDownloadArtifact(),
       draft: draft?.status,
       ...(draft?.autoSave && { autoSave: true }),
+      ...(draft?.needsOriginal && { needsOriginal: true }),
       ...(draft?.saveError && { saveError: draft.saveError }),
       ...(panel.edits.hasTextDraft() && { textDraft: 'unsaved' }),
     },
@@ -207,7 +216,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_read_view',
       description:
-        'Read the file, selection, and viewer state in this open Tesseract tab. Check editing.canSave, editing.draft, and editing.saveError after staging an edit. Optionally capture the current model or camera frame.',
+        'Read the file, selection, and viewer state in this open Tesseract tab. Check editing.canSave, editing.draft, and editing.saveError after staging an edit. If editing.needsOriginal is true, ask the user to select the original in the macOS dialog. Optionally capture the current model or camera frame.',
       inputSchema: z.toJSONSchema(readInput),
       annotations: { readOnlyHint: true },
       execute(input) {
@@ -251,7 +260,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_change_view',
       description:
-        'Change this open Tesseract preview. Use fit_model, zoom_model, orbit_model, pan_model, or set_model_view for the 3D camera. Use focus_model_part or isolate_model_part with an objectId from context.objects, and show_model_parts to end isolation. Use set_model_navigation to set scroll-to-zoom speed or choose auto, pivot only, or orbit only for drag rotation. Read context.navigation for the current settings. Use set_model_axes with placement corner, origin, or off. Point at a part or face with highlight_part and dismiss with clear_highlight. Use image_view for zoom, pan, page, or frame. Use text_view to find text, jump to a line, or wrap. Use table_view to page, sort, filter, or select rows and columns. Use array_view to choose a dataset or decoded value range. Use map_view to zoom, pan, fit, or focus a feature. Use ml_view to choose a graph, section, filter, page, or item. Use container_view to filter entries, or open or navigate entries in the live tab. Use binary_view to display up to 512 bytes at an offset. Use playback to play, pause, seek, set or clear a range, or loop audio, video, and recordings. Use volume for audio or video, and step for supported video frames or decoded ROS messages. For all recording topics use mcap_view with layout.allTopics set to true. These changes apply to the preview.',
+        'Change this open Tesseract preview. Use fit_model, zoom_model, orbit_model, pan_model, or set_model_view for the 3D camera. Use focus_model_part or isolate_model_part with an objectId from context.objects, and show_model_parts to end isolation. Use set_model_navigation to set scroll-to-zoom speed or choose auto, pivot only, or orbit only for drag rotation. Read context.navigation for the current settings. Use set_model_axes with placement top-left, top-right, bottom-left, bottom-right, origin, or off (corner also means top-right). Point at a part or face with highlight_part and dismiss with clear_highlight. Use image_view for zoom, pan, page, or frame. Use text_view to find text, jump to a line, or wrap. Use table_view to page, sort, filter, or select rows and columns. Use array_view to choose a dataset or decoded value range. Use map_view to zoom, pan, fit, or focus a feature. Use ml_view to choose a graph, section, filter, page, or item. Use container_view to filter entries, or open or navigate entries in the live tab. Use binary_view to display up to 512 bytes at an offset. Use playback to play, pause, seek, set or clear a range, or loop audio, video, and recordings. Use volume for audio or video, and step for supported video frames or decoded ROS messages. For all recording topics use mcap_view with layout.allTopics set to true. These changes apply to the preview.',
       inputSchema: z.toJSONSchema(changeInput),
       annotations: { readOnlyHint: false },
       execute(input, options) {
@@ -282,7 +291,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
               return spliceFileBytes(source, args.data.edits);
             },
             options?.signal,
-            args.data.previewOnly,
+            args.data,
           ),
         );
       },
@@ -308,7 +317,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
             (file, signal, original) =>
               prepareFastFileEdit(file, original, snapshot, args.data.action, signal),
             options?.signal,
-            args.data.previewOnly,
+            args.data,
           );
         });
       },
@@ -452,7 +461,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_stage_file_replacement',
       description:
-        'Edit the open file in the original tab. Use a same-format working copy in a configured workspace folder or pass small base64 bytes. Read the open file ID and revision with tesseract_read_view. Writable tabs autosave when the preview loads. If canSave is false or the view reports saveError, explain what happened and ask what to do. Set previewOnly to review first.',
+        'Edit the open file in the original tab. Set saveToOriginal=true when the user asks for an edit. This requests write access for the open file only. Use a same-format working copy in a configured workspace folder or pass small base64 bytes. Writable edits autosave when the preview loads. If needsOriginal is true, ask the user to select the original in the macOS dialog. Set previewOnly to review first, and report any writeError or saveError.',
       inputSchema: z.toJSONSchema(stageReplacementInput),
       annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {
@@ -470,7 +479,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
               return readBytes(source, undefined, false, signal);
             },
             options?.signal,
-            args.data.previewOnly,
+            args.data,
           ),
         );
       },
@@ -478,14 +487,19 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_finish_file_edit',
       description:
-        'Finish a reviewed edit. The default saves to the original writable Codex file. Choose copy or discard explicitly. Read the draft status, artifact ID, and revision with tesseract_read_view.',
+        'Finish a reviewed edit. Set saveToOriginal=true when the user requests a save or wants to retry selecting a dropped file’s original. Choose copy or discard explicitly. Read the draft status, artifact ID, and revision with tesseract_read_view.',
       inputSchema: z.toJSONSchema(finishEditInput),
       annotations: { readOnlyHint: false, consequentialHint: true },
       execute(input, options) {
         const args = finishEditInput.safeParse(input);
         if (!args.success) return { error: 'Invalid edit decision.' };
         return withFile(args.data, ({ artifact, edits }) =>
-          edits.finish(artifact, args.data.decision ?? 'save', options?.signal),
+          edits.finish(
+            artifact,
+            args.data.decision ?? 'save',
+            options?.signal,
+            args.data.saveToOriginal,
+          ),
         );
       },
     },

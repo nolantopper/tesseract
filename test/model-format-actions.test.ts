@@ -22,7 +22,7 @@ const unavailable = async () => {
 };
 
 test('MuJoCo joint limits use compiler units and its geometry can move by center', async () => {
-  const bytes = source('samples/simulation/scene.xml');
+  const bytes = source('test/fixtures/artifacts/simulation/scene.xml');
   const ranged = await applyModelFormatAction('mjcf', bytes, {
     kind: 'set_simulation_joint_limits',
     joint: 'shoulder',
@@ -47,12 +47,16 @@ test('MuJoCo joint limits use compiler units and its geometry can move by center
 });
 
 test('URDF edits preserve joint effort, velocity, orientation, and linked assets', async () => {
-  const ranged = await applyModelFormatAction('urdf', source('samples/simulation/robot.urdf'), {
-    kind: 'set_simulation_joint_limits',
-    joint: 'shoulder',
-    lower: -0.6,
-    upper: 0.7,
-  });
+  const ranged = await applyModelFormatAction(
+    'urdf',
+    source('test/fixtures/artifacts/simulation/robot.urdf'),
+    {
+      kind: 'set_simulation_joint_limits',
+      joint: 'shoulder',
+      lower: -0.6,
+      upper: 0.7,
+    },
+  );
   const edited = await applyModelFormatAction('urdf', ranged, {
     kind: 'set_simulation_position',
     element: 'joint',
@@ -133,7 +137,7 @@ test('XML edits reject external entities, ambiguous parts, and inherited multi-a
 test('Collada keeps its mesh and loads with the edited document unit', async () => {
   const edited = await applyModelFormatAction(
     'dae',
-    source('samples/simulation/meshes/triangle.dae'),
+    source('test/fixtures/artifacts/simulation/meshes/triangle.dae'),
     {
       kind: 'set_collada_unit_scale',
       metersPerUnit: 0.01,
@@ -172,7 +176,7 @@ test('LAS and LAZ translate preview points with no rewrites outside the coordina
   const wasm = source('node_modules/laz-perf/lib/node/laz-perf.wasm');
   const offset: [number, number, number] = [2, -4, 5];
   for (const format of ['las', 'laz']) {
-    const input = source(`samples/scientific/points.${format}`);
+    const input = source(`test/fixtures/artifacts/scientific/points.${format}`);
     const output = await applyModelFormatAction(format, input, {
       kind: 'translate_point_cloud',
       offset,
@@ -241,8 +245,10 @@ const moveVtk = (format: string, input: ArrayBuffer) =>
 
 test('legacy VTK moves ASCII points and preserves topology and normal records', async () => {
   const original =
-    decode(source('samples/scientific/surface.vtk')).replace('Triangle', 'Triángulo') +
-    'POINT_DATA 3\nNORMALS normals float\n0 0 1 0 0 1 0 0 1\n';
+    decode(source('test/fixtures/artifacts/scientific/surface.vtk')).replace(
+      'Triangle',
+      'Triángulo',
+    ) + 'POINT_DATA 3\nNORMALS normals float\n0 0 1 0 0 1 0 0 1\n';
   const output = await moveVtk('vtk', encode(original));
   assert.equal(decode(output), original.replace('0 0 0 1 0 0 0 1 0', '3 5 7 4 5 7 3 6 7'));
   const preview = new VTKLoader().parse(encode(decode(output).padEnd(250)), '');
@@ -274,7 +280,7 @@ test('legacy binary VTK moves only its big-endian point coordinates', async () =
 });
 
 test('VTP and VTU move points while retaining topology and scalar visualization', async () => {
-  const vtp = decode(source('samples/scientific/surface.vtp')).replace(
+  const vtp = decode(source('test/fixtures/artifacts/scientific/surface.vtp')).replace(
     '<Points><DataArray',
     '<Points><DataArray RangeMin="0" RangeMax="1"',
   );

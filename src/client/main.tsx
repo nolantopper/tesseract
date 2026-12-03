@@ -16,13 +16,16 @@ import {
   artifactChangedEvent,
   artifactRefreshDelay,
   cancelHostFile,
+  canEditPickedXml,
   canRefreshArtifact,
   canRetryHostFile,
   canSaveFile,
   clearSelection,
   connect,
   hasPendingArtifactUpdate,
+  openDroppedFile,
   openLocalFile,
+  openPickedFile,
   readAsset,
   releaseLocalFile,
   retryHostFile,
@@ -90,7 +93,7 @@ function Viewer() {
   const activeArtifact = draft?.preview ?? originalPreview;
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [filePicker, setFilePicker] = useState(false);
+  const [filePicker, setFilePicker] = useState<{ nativePicker?: true }>();
   const [openingFile, setOpeningFile] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [canFullscreen, setCanFullscreen] = useState(false);
@@ -137,7 +140,7 @@ function Viewer() {
     return true;
   };
   const allowHostFileSwitch = useEffectEvent(allowFileSwitch);
-  const openFile = async (file: File) => {
+  const openFile = async (load: (signal: AbortSignal) => Promise<Artifact | undefined>) => {
     if (!allowFileSwitch()) return;
     pendingFile.current?.abort();
     const controller = new AbortController();
@@ -145,7 +148,8 @@ function Viewer() {
     setError('');
     setOpeningFile(true);
     try {
-      const next = await openLocalFile(file, controller.signal);
+      const next = await load(controller.signal);
+      if (!next) return;
       if (controller.signal.aborted || !allowFileSwitch()) releaseLocalFile(next);
       else {
         cancelHostFile();
@@ -185,7 +189,7 @@ function Viewer() {
         document.documentElement.dataset.theme = theme;
       },
       setError,
-      () => setFilePicker(true),
+      setFilePicker,
       (fullscreen, available) => {
         setIsFullscreen(fullscreen);
         setCanFullscreen(available);
@@ -337,7 +341,8 @@ function Viewer() {
           ? preserved.key
           : `${renderedArtifact.id}-${renderedArtifact.revision}`;
     const textEditor =
-      !reviewing && canSaveFile(renderedArtifact)
+      !reviewing &&
+      (canSaveFile(renderedArtifact) || (showingXmlSource && canEditPickedXml(renderedArtifact)))
         ? {
             dirty: textDirty,
             busy: openingFile || editing || Boolean(draft),
@@ -413,7 +418,14 @@ function Viewer() {
         <span className="file-drop-icon">
           <Icon name="file" />
         </span>
-        <button type="button" className="primary-button" onClick={() => input.current?.click()}>
+        <button
+          type="button"
+          className="primary-button"
+          onClick={() => {
+            if (filePicker?.nativePicker) void openFile(openPickedFile);
+            else input.current?.click();
+          }}
+        >
           Open file
         </button>
         <span>or drop a file here</span>
@@ -437,7 +449,9 @@ function Viewer() {
         const file = event.dataTransfer.files[0];
         if (!file) return;
         event.preventDefault();
-        void openFile(file);
+        void openFile((signal) =>
+          openDroppedFile(file, signal, filePicker && Boolean(filePicker.nativePicker)),
+        );
       }}
     >
       <input
@@ -448,7 +462,7 @@ function Viewer() {
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = '';
-          if (file) void openFile(file);
+          if (file) void openFile((signal) => openLocalFile(file, signal));
         }}
       />
       {reference && (
@@ -557,7 +571,7 @@ function Viewer() {
               onClick={() => {
                 pendingFile.current?.abort();
                 setOpeningFile(false);
-                setFilePicker(true);
+                setFilePicker((picker) => picker ?? {});
               }}
             >
               Cancel

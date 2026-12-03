@@ -36,8 +36,6 @@ const config = JSON.parse(await readFile(file, 'utf8'));
 config.mcpServers.tesseract.args = [
   '${PLUGIN_ROOT}/dist/server/index.js',
   ...roots.flatMap((root) => ['--root', root]),
-  '--root',
-  '${PLUGIN_ROOT}/samples',
   ...writableFiles.flatMap((path) => ['--write-file', path]),
 ];
 const temporary = new URL(`../.mcp-${randomUUID()}.json`, import.meta.url);

@@ -84,13 +84,19 @@ async function rewriteMedia(
     }
     const target = new BufferTarget();
     const output = new Output({ format: new OutputFormat(), target });
+    // Conversion removes creationTime from the tags supplied to its callback.
+    // null also preserves a source with no embedded creation timestamp.
+    const tags = await input.getMetadataTags();
     const conversion = await Conversion.init({
       input,
       output,
       trim,
       copy: { mode: 'forced', boundaryPolicy: 'shrink', shiftTolerance: 0.1 },
-      // Carry creation time and other supported tags through the remux.
-      tags: (tags) => (title === undefined ? tags : { ...tags, title }),
+      tags: {
+        ...tags,
+        creationTime: tags.creationTime ?? null,
+        ...(title !== undefined && { title }),
+      },
       showWarnings: false,
     });
     if (!conversion.isValid || conversion.discardedTracks.length)

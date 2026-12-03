@@ -1,5 +1,4 @@
 import { defineConfig } from '@playwright/test';
-import { existsSync } from 'node:fs';
 export default defineConfig({
   testDir: './test/browser',
   fullyParallel: false,
@@ -9,9 +8,7 @@ export default defineConfig({
     headless: true,
     viewport: { width: 1200, height: 800 },
     launchOptions: {
-      executablePath:
-        process.env.CHROMIUM_PATH ||
-        (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
+      executablePath: process.env.CHROMIUM_PATH,
       args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
     },
     screenshot: 'only-on-failure',

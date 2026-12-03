@@ -1,6 +1,8 @@
 import type { ReadResourceResult } from '@modelcontextprotocol/server';
 
-export const hostPreviewLimit = 64 * 1024 * 1024;
+import { fileReplacementLimit } from '../shared/workspace-edit';
+
+export const hostPreviewLimit = fileReplacementLimit;
 
 // The URI is opaque. Read only the response to the host-authorized request;
 // hosts may return a canonical URI rather than echoing the requested URI.

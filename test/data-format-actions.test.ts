@@ -77,7 +77,9 @@ test('Shapefile feature translation preserves record layout and updates file bou
 });
 
 test('MCAP trim keeps exact payloads, times, metadata and just the chosen channel', async () => {
-  const source = Uint8Array.from(await readFile(new URL('../samples/robot.mcap', import.meta.url)));
+  const source = Uint8Array.from(
+    await readFile(new URL('./fixtures/artifacts/robot.mcap', import.meta.url)),
+  );
   const open = (bytes: Uint8Array) =>
     McapIndexedReader.Initialize({
       readable: {
@@ -120,7 +122,7 @@ test('NPZ scalar editing preserves a compressed archive’s neighboring arrays',
   const { zipSync, unzipSync } = await import('fflate');
   const { inspectNpy } = await import('../src/shared/numpy.js');
   const data = Uint8Array.from(
-    await readFile(new URL('../samples/scientific/array.npy', import.meta.url)),
+    await readFile(new URL('./fixtures/artifacts/scientific/array.npy', import.meta.url)),
   );
   const source = Uint8Array.from(zipSync({ 'first.npy': data, 'second.npy': data }));
   const result = (await applyDataFormatAction('npz', source.buffer, {
@@ -138,7 +140,7 @@ test('NPZ scalar editing preserves a compressed archive’s neighboring arrays',
 test('ROS bag topic rename preserves index offsets and decoded message data', async () => {
   const { Bag } = await import('@foxglove/rosbag');
   const file = Uint8Array.from(
-    await readFile(new URL('../samples/scientific/telemetry.bag', import.meta.url)),
+    await readFile(new URL('./fixtures/artifacts/scientific/telemetry.bag', import.meta.url)),
   );
   const topic = '/temperature';
   const name = '/temp_readng';
@@ -182,7 +184,7 @@ test('ROS bag topic rename preserves index offsets and decoded message data', as
 
 test('E57 scan name edits preserve binary packets and remain readable across pages', async () => {
   const file = Uint8Array.from(
-    await readFile(new URL('../samples/scientific/scan.e57', import.meta.url)),
+    await readFile(new URL('./fixtures/artifacts/scientific/scan.e57', import.meta.url)),
   );
   const name = 'New & improved scan 🗺️ '.repeat(30);
   const result = (await applyDataFormatAction('e57', file.buffer, {

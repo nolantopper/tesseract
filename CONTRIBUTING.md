@@ -30,7 +30,7 @@ For a new format, add a small reproducible fixture and exercise the path a user 
 npx tsx scripts/generate-camera-fixture.ts
 ```
 
-Set `TESSERACT_FFMPEG` to an executable path if FFmpeg is outside your PATH. The optional DreamTac regression uses a local file under the Git-ignored `samples/external/` directory. The install ZIP uses the sample allowlist in [package-release.mjs](scripts/package-release.mjs).
+Set `TESSERACT_FFMPEG` to an executable path if FFmpeg is outside your PATH. The optional DreamTac regression uses a local file under the Git-ignored `samples/external/` directory.
 
 ## Check the release
 
@@ -40,7 +40,7 @@ From the source checkout, run `node scripts/check-release.mjs /path/to/extracted
 
 Before publishing the Apple silicon ZIP, install that ZIP on a clean Codex Desktop setup using the [desktop instructions](README.md#install-in-codex-desktop). Repeat the checks after upgrading from the previous public version when one is available.
 
-1. Ask Codex to open `bench-vise.glb`. Orbit the model and double-click a part. Confirm the selected part appears in chat context.
+1. Open [the bench vise fixture](test/fixtures/artifacts/bench-vise.glb) in Tesseract. Orbit the model and double-click a part. Confirm the selected part appears in chat context.
 2. Open a copy of `bench-vise.glb` from the Codex file sidebar. Ask Codex to recolor a part and show the draft before saving. Check that **Save copy** leaves the original unchanged. Save the draft and reopen the file to check the change.
-3. Ask Codex to open `robot.mcap`. Open a topic and double-click a graph point or message. Confirm the shared context has the expected topic and timestamp.
+3. Open [the MCAP fixture](test/fixtures/artifacts/robot.mcap) in Tesseract. Open a topic and double-click a graph point or message. Confirm the shared context has the expected topic and timestamp.
 4. Open the Tesseract picker and preview a file outside the configured folders. For file registration changes, also check that the changed format opens and renders in the native file panel.

@@ -11,15 +11,18 @@ import type { Artifact } from '../shared/types';
 import {
   canDownloadArtifact,
   canSaveFile,
-  canSaveHostFile,
+  canSaveWorkspaceFile,
   confirmHostFileWriteAccess,
   downloadArtifact,
+  grantWorkspaceWrite,
   HostFileConflictError,
+  isDroppedFile,
+  locateDroppedOriginal,
   openLocalFile,
   readBytes,
   releaseLocalFile,
   saveHostFile,
-  saveTextFile,
+  saveWorkspaceFile,
 } from './backend';
 import { hostPreviewLimit } from './host-file';
 
@@ -36,6 +39,9 @@ interface Draft {
   source: Artifact;
   preview: Artifact;
   autoSave: boolean;
+  needsOriginal: boolean;
+  linkedOriginal?: Artifact;
+  workspaceGrant?: string;
 }
 
 export interface DraftControls {
@@ -46,13 +52,19 @@ export interface DraftControls {
     file: Artifact,
     prepare: PrepareDraft,
     signal?: AbortSignal,
-    previewOnly?: boolean,
+    options?: { previewOnly?: boolean; saveToOriginal?: boolean },
   ) => Promise<unknown>;
-  finish: (file: Artifact, decision: DraftDecision, signal?: AbortSignal) => Promise<unknown>;
+  finish: (
+    file: Artifact,
+    decision: DraftDecision,
+    signal?: AbortSignal,
+    saveToOriginal?: boolean,
+  ) => Promise<unknown>;
   review: (file: Artifact) =>
     | {
         status: DraftStatus;
         autoSave: boolean;
+        needsOriginal?: true;
         canSave: boolean;
         canCopy: boolean;
         saveError?: { message: string; conflict: boolean };
@@ -151,35 +163,74 @@ export function useFileDraft(
       hasFileDraft: () => Boolean(active.current.draft || operation.current),
       blocksFileSwitch: () => {
         const draft = active.current.draft;
-        return Boolean(operation.current || (draft && canSaveFile(draft.source)));
+        return Boolean(
+          operation.current || (draft && (draft.workspaceGrant || canSaveFile(draft.source))),
+        );
       },
-      async stage(file, prepare, signal, previewOnly) {
-        const { owner, source } = verify(file);
+      async stage(file, prepare, signal, options) {
+        const { owner, source, draft } = verify(file);
         if (!owner || !source || file.entries) throw new Error('Open a file to edit.');
         const stopped = begin(signal);
         try {
           const bytes = await prepare(file, stopped, source);
           verify(file, stopped);
           if (bytes.byteLength > hostPreviewLimit) throw new Error('Edit limit is 64 MiB.');
+          const linkedOriginal = draft?.linkedOriginal;
+          const target = linkedOriginal ?? source;
           const writable =
-            canSaveFile(source) || (await confirmHostFileWriteAccess(source, stopped));
+            canSaveFile(target) || (await confirmHostFileWriteAccess(target, stopped));
+          let workspaceGrant = draft?.workspaceGrant;
+          let writeError: string | undefined;
+          if (
+            !writable &&
+            !workspaceGrant &&
+            options?.saveToOriginal &&
+            owner === source &&
+            !target.id.startsWith('local-')
+          ) {
+            try {
+              workspaceGrant = await grantWorkspaceWrite(target, stopped);
+            } catch (error) {
+              writeError = error instanceof Error ? error.message : 'Couldn’t grant write access.';
+            }
+          }
           verify(file, stopped);
           const preview = await openLocalFile(new File([bytes], source.name), stopped);
           try {
             const current = verify(file, stopped);
             if (preview.format.id !== source.format.id)
               throw new Error('The edit changed the file format.');
+            const canSave = writable || Boolean(workspaceGrant);
+            const previewOnly = options?.previewOnly;
+            const needsOriginal =
+              !linkedOriginal &&
+              owner === source &&
+              isDroppedFile(source) &&
+              source.size <= hostPreviewLimit &&
+              options?.saveToOriginal === true &&
+              !previewOnly;
             const autoSave =
-              writable &&
-              (previewOnly === undefined ? (current.draft?.autoSave ?? true) : !previewOnly);
-            const next = { owner, source, preview, autoSave };
+              needsOriginal ||
+              (canSave &&
+                (previewOnly === undefined ? (current.draft?.autoSave ?? true) : !previewOnly));
+            const next = {
+              owner,
+              source,
+              preview,
+              autoSave,
+              needsOriginal,
+              linkedOriginal,
+              workspaceGrant,
+            };
             active.current = { ...current, draft: next, status: 'loading' };
             setDraft(next);
             return {
               status: 'staged',
               name: preview.name,
               size: preview.size,
-              canSave: writable,
+              canSave,
+              ...(needsOriginal && { needsOriginal }),
+              ...(writeError && { writeError }),
               ...(autoSave && { autoSave }),
             };
           } catch (error) {
@@ -190,7 +241,7 @@ export function useFileDraft(
           end();
         }
       },
-      async finish(file, decision, signal) {
+      async finish(file, decision, signal, saveToOriginal) {
         const current = verify(file, signal);
         const { draft, status } = current;
         if (!draft) throw new Error('No file edit is staged.');
@@ -209,9 +260,31 @@ export function useFileDraft(
             await downloadArtifact(draft.source.name, draft.preview.format.mime, bytes);
             return { status: 'copied' };
           }
-          if (!canSaveFile(draft.source))
-            throw new Error('Open the original in a writable Codex file tab or save a copy.');
           saveFailure.current = undefined;
+          if (
+            !draft.linkedOriginal &&
+            (draft.needsOriginal || saveToOriginal) &&
+            draft.owner === draft.source &&
+            isDroppedFile(draft.source)
+          ) {
+            draft.linkedOriginal = await locateDroppedOriginal(draft.source, stopped);
+            verify(file, stopped);
+          }
+          const target = draft.linkedOriginal ?? draft.source;
+          let workspaceGrant = draft.workspaceGrant;
+          if (
+            !workspaceGrant &&
+            !canSaveFile(target) &&
+            (draft.linkedOriginal || saveToOriginal) &&
+            draft.owner === draft.source &&
+            !target.id.startsWith('local-')
+          ) {
+            workspaceGrant = await grantWorkspaceWrite(target, stopped);
+            verify(file, stopped);
+            draft.workspaceGrant = workspaceGrant;
+          }
+          if (!(workspaceGrant || canSaveFile(target)))
+            throw new Error('Open the original in a writable Codex file tab or save a copy.');
           const closeDraft = () => {
             if (savedDraft.current === draft) savedDraft.current = undefined;
             if (active.current.draft === draft) {
@@ -219,8 +292,13 @@ export function useFileDraft(
               setDraft((current) => (current === draft ? undefined : current));
             }
           };
-          if (!canSaveHostFile(draft.source)) {
-            const saved = await saveTextFile(draft.source, new Uint8Array(bytes), stopped);
+          if (workspaceGrant || canSaveWorkspaceFile(target)) {
+            const saved = await saveWorkspaceFile(
+              target,
+              new Uint8Array(bytes),
+              stopped,
+              workspaceGrant,
+            );
             closeDraft();
             onSavedFile(saved);
             return { name: saved.name, size: saved.size, outcome: 'saved' };
@@ -256,7 +334,10 @@ export function useFileDraft(
         return {
           status,
           autoSave: draft.autoSave,
-          canSave: canSaveFile(draft.source),
+          ...(draft.needsOriginal &&
+            !draft.linkedOriginal &&
+            failed?.draft !== draft && { needsOriginal: true }),
+          canSave: Boolean(draft.workspaceGrant || canSaveFile(draft.source)),
           canCopy: canDownloadArtifact(),
           ...(failed?.draft === draft && {
             saveError: { message: failed.message, conflict: failed.conflict },

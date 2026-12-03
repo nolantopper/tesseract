@@ -16,6 +16,11 @@ import { ModelContext, modelContextHostState } from './model-context';
 import { modelSourceRoot, textLimit } from './text-source';
 import { resolveAssetPath } from '../shared/asset-path';
 import {
+  fileReplacementLimit,
+  workspaceChunkSize,
+  type DroppedFileMatch,
+} from '../shared/workspace-edit';
+import {
   viewCommand,
   viewIdentity,
   type ViewIdentity,
@@ -24,14 +29,19 @@ import {
 } from '../shared/view';
 
 const localFiles = new Map<string, File>();
+const droppedFiles = new WeakSet<Artifact>();
+let pickedFileId: string | undefined;
 const previewLimit = hostPreviewLimit;
 const byteResponse = z.object({ data: z.string() });
-const pickerResponse = z.object({ picker: z.literal(true) });
-const openResponse = artifactResponse.extend({ editText: z.literal(true).optional() });
-const workspaceTextSaveResponse = z.union([
-  artifactResponse,
-  z.object({ conflict: z.literal(true) }),
-]);
+const pickerResponse = z.object({
+  picker: z.literal(true),
+  nativePicker: z.literal(true).optional(),
+});
+const openResponse = artifactResponse.extend({
+  editFile: z.literal(true).optional(),
+  editText: z.literal(true).optional(),
+});
+const workspaceSaveResponse = z.union([artifactResponse, z.object({ conflict: z.literal(true) })]);
 const MAX_PARSER_BYTES = 16 * 1024 * 1024;
 const parserResponse = byteResponse.extend({ total: z.number().int().positive() });
 const bundledBytes = new Map<string, ArrayBuffer>();
@@ -50,7 +60,7 @@ let bridge: App | undefined;
 let displayMode: McpUiDisplayMode = 'inline';
 let modelContext: ModelContext | undefined;
 let pendingHostFile: AbortController | undefined;
-let editableTextPath: string | undefined;
+let editableWorkspacePath: string | undefined;
 let reloadHostFile:
   | ((saved?: {
       file?: File;
@@ -121,7 +131,7 @@ function offersIndexedTextEditing(artifact: Artifact) {
 }
 export function cancelHostFile() {
   pendingHostFile?.abort();
-  editableTextPath = undefined;
+  editableWorkspacePath = undefined;
   reloadHostFile = undefined;
   hostFile = undefined;
   stopWatchingHostFile();
@@ -131,7 +141,7 @@ export async function connect(
   onArtifact: (a: Artifact, savedFrom?: string) => void,
   onTheme: (theme: string) => void,
   onError: (message: string) => void,
-  onPicker: () => void,
+  onPicker: (picker: { nativePicker?: true }) => void,
   onDisplayMode: (fullscreen: boolean, available: boolean) => void,
   canSwitchFile: () => boolean,
   flushText: (signal: AbortSignal) => Promise<void>,
@@ -198,6 +208,7 @@ export async function connect(
         }
         // Workspace files keep bounded reads and linked assets inside the configured roots.
         const extension = name.toLowerCase().split('.').pop() ?? '';
+        let indexedArtifact: Artifact | undefined;
         if (workspaceExtensions.has(extension) || extension === 'xml') {
           try {
             const { artifact } = artifactResponse.parse(
@@ -211,6 +222,7 @@ export async function connect(
               await showHostFile(artifact);
               return;
             }
+            indexedArtifact = artifact;
           } catch (error) {
             signal.throwIfAborted();
             inspectionError = error;
@@ -227,17 +239,33 @@ export async function connect(
           { signal },
         );
         const file = hostResourceFile(resource, resourceUri, name);
+        const content = hostResourceContent(resource, resourceUri);
+        const metadata = resourceMetadata.safeParse(content._meta?.['openai/resource']).data;
+        const writable = 'blob' in content && Boolean(metadata?.writable && metadata.etag);
+        if (!writable && !inspectionError) {
+          try {
+            indexedArtifact ??= artifactResponse.parse(
+              await tool('artifact_open_host_file', {}, signal),
+            ).artifact;
+            if (indexedArtifact.size === file.size) {
+              const opened = new Uint8Array(await file.arrayBuffer());
+              const indexed = new Uint8Array(
+                await readBytes(indexedArtifact, previewLimit, false, signal),
+              );
+              if (signal.aborted) return;
+              if (opened.every((byte, index) => byte === indexed[index])) {
+                await showHostFile(indexedArtifact, false);
+                return;
+              }
+            }
+          } catch (error) {
+            signal.throwIfAborted();
+            inspectionError = error;
+          }
+        }
         const artifact = await openLocalFile(file, signal);
         if (signal.aborted) releaseLocalFile(artifact);
-        else {
-          const content = hostResourceContent(resource, resourceUri);
-          const metadata = resourceMetadata.safeParse(content._meta?.['openai/resource']).data;
-          await showHostFile(
-            artifact,
-            'blob' in content && Boolean(metadata?.writable && metadata.etag),
-            metadata?.etag,
-          );
-        }
+        else await showHostFile(artifact, writable, metadata?.etag);
       } catch (error) {
         if (signal.aborted) return;
         if (inspectionError instanceof Error)
@@ -260,8 +288,11 @@ export async function connect(
         // Codex can replay a tool result from a previous MCP server process.
         const artifact = await state(parsed.data.artifact, controller.signal);
         if (!controller.signal.aborted) {
-          if (parsed.data.editText && artifact.path === parsed.data.artifact.path)
-            editableTextPath = artifact.path;
+          if (
+            (parsed.data.editFile || parsed.data.editText) &&
+            artifact.path === parsed.data.artifact.path
+          )
+            editableWorkspacePath = artifact.path;
           onArtifact(artifact);
         }
       } catch (error) {
@@ -269,9 +300,10 @@ export async function connect(
           onError(error instanceof Error ? error.message : 'Couldn’t reopen file.');
       }
     }
-    if (pickerResponse.safeParse(data).success) {
+    const picker = pickerResponse.safeParse(data);
+    if (picker.success) {
       pendingRestore?.abort();
-      onPicker();
+      onPicker(picker.data);
     }
   };
   const applyContext = (context?: McpUiHostContext) => {
@@ -326,14 +358,65 @@ export async function toggleFullscreen() {
   if (actual.mode !== mode) throw new Error('Codex couldn’t change the display mode.');
   return displayMode === 'fullscreen';
 }
-async function tool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+async function tool(
+  name: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  timeout?: number,
+) {
   if (!bridge) throw new Error('Host connection unavailable.');
-  const result = await bridge.callServerTool({ name, arguments: args }, { signal });
+  const result = await bridge.callServerTool({ name, arguments: args }, { signal, timeout });
   if (result.isError)
     throw new Error(
       result.content?.find((c) => c.type === 'text')?.text ?? 'Artifact operation failed.',
     );
   return result.structuredContent;
+}
+
+async function pickFile(signal: AbortSignal, match?: DroppedFileMatch) {
+  const picked = z
+    .union([artifactResponse, z.object({ cancelled: z.literal(true) })])
+    .parse(await tool('artifact_pick_local_file', { match }, signal, 125_000));
+  if ('artifact' in picked) {
+    pickedFileId = picked.artifact.id;
+    return picked.artifact;
+  }
+}
+
+export function openPickedFile(signal: AbortSignal) {
+  return pickFile(signal);
+}
+
+export function isDroppedFile(artifact: Artifact) {
+  return droppedFiles.has(artifact);
+}
+
+export async function openDroppedFile(file: File, signal: AbortSignal, nativePicker?: boolean) {
+  const artifact = await openLocalFile(file, signal);
+  // A file panel may receive a drop without first displaying the picker.
+  const canLocate =
+    nativePicker ??
+    (await tool('artifact_viewer', {}, signal)
+      .then((result) => Boolean(pickerResponse.safeParse(result).data?.nativePicker))
+      .catch(() => false));
+  signal.throwIfAborted();
+  if (canLocate) droppedFiles.add(artifact);
+  return artifact;
+}
+
+export async function locateDroppedOriginal(artifact: Artifact, signal: AbortSignal) {
+  if (!droppedFiles.has(artifact)) throw new Error('Open a dropped file to select its original.');
+  const bytes = await readBytes(artifact, previewLimit, false, signal);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  signal.throwIfAborted();
+  const sha256 = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  const picked = await pickFile(signal, { name: artifact.name, size: artifact.size, sha256 });
+  if (!picked) throw new Error('Original file selection canceled. The edit is still a draft.');
+  if (picked.format.id !== artifact.format.id)
+    throw new Error('The selected original has a different format.');
+  return picked;
 }
 
 export async function shareView(artifact: Artifact, snapshot: ViewSnapshot, image?: string) {
@@ -576,16 +659,77 @@ export async function saveHostFile(
   return reloadAfterSave(pending.active, next, etag, onReload);
 }
 
-function isEditableWorkspaceText(artifact: Artifact) {
+export function canSaveWorkspaceFile(artifact: Artifact) {
   return (
-    editableTextPath === artifact.path &&
-    artifact.format.id === 'text' &&
-    artifact.size <= textLimit
+    editableWorkspacePath === artifact.path &&
+    !artifact.entries &&
+    artifact.size <= fileReplacementLimit
   );
 }
 
 export function canSaveFile(artifact: Artifact) {
-  return isEditableWorkspaceText(artifact) || canSaveHostFile(artifact);
+  return canSaveWorkspaceFile(artifact) || canSaveHostFile(artifact);
+}
+
+export async function saveWorkspaceFile(
+  artifact: Artifact,
+  bytes: Uint8Array,
+  signal: AbortSignal,
+  token?: string,
+  textOnly = false,
+) {
+  if (!(token || canSaveWorkspaceFile(artifact)))
+    throw new Error('Open this configured file for direct editing.');
+  const limit = textOnly ? textLimit : fileReplacementLimit;
+  if (bytes.byteLength > limit) throw new Error('The replacement exceeds the file edit limit.');
+  const args = { artifactId: artifact.id, revision: artifact.revision, token };
+  const name = textOnly ? 'artifact_save_workspace_text' : 'artifact_save_workspace_file';
+  let result;
+  if (bytes.length <= workspaceChunkSize) {
+    result = await tool(name, { ...args, data: encodeBytes(bytes) }, signal);
+  } else {
+    const id = crypto.randomUUID();
+    const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
+    const sha256 = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+    for (let offset = 0; offset < bytes.length; offset += workspaceChunkSize) {
+      const part = bytes.subarray(offset, offset + workspaceChunkSize);
+      result = await tool(
+        name,
+        { ...args, data: encodeBytes(part), chunk: { id, offset, size: bytes.length, sha256 } },
+        signal,
+      );
+      if (offset + part.length < bytes.length) {
+        const ack = z
+          .union([z.object({ conflict: z.literal(true) }), z.object({ received: z.int() })])
+          .parse(result);
+        if ('conflict' in ack) throw new HostFileConflictError();
+        if (ack.received !== offset + part.length)
+          throw new Error('Incomplete replacement upload. Retry the save.');
+      }
+    }
+  }
+  const response = workspaceSaveResponse.parse(result);
+  if ('conflict' in response) throw new HostFileConflictError();
+  return response.artifact;
+}
+
+export async function grantWorkspaceWrite(artifact: Artifact, signal: AbortSignal) {
+  const granted = await tool(
+    'artifact_grant_workspace_write',
+    { artifactId: artifact.id, revision: artifact.revision },
+    signal,
+  );
+  return z.object({ token: z.uuid() }).parse(granted).token;
+}
+
+export function canEditPickedXml(artifact: Artifact) {
+  return (
+    Boolean(modelSourceRoot(artifact.format.id)) &&
+    artifact.size <= textLimit &&
+    (artifact.id === pickedFileId || isDroppedFile(artifact))
+  );
 }
 
 export async function saveTextFile(
@@ -593,17 +737,16 @@ export async function saveTextFile(
   bytes: Uint8Array<ArrayBuffer>,
   signal: AbortSignal,
 ) {
-  if (isEditableWorkspaceText(artifact)) {
-    const response = workspaceTextSaveResponse.parse(
-      await tool(
-        'artifact_save_workspace_text',
-        { artifactId: artifact.id, revision: artifact.revision, data: encodeBytes(bytes) },
-        signal,
-      ),
-    );
-    if ('conflict' in response) throw new HostFileConflictError();
-    return response.artifact;
+  if (canEditPickedXml(artifact)) {
+    // The first valid edit of a drop identifies the original. A picked file already has its identity.
+    const original = isDroppedFile(artifact)
+      ? await locateDroppedOriginal(artifact, signal)
+      : artifact;
+    const token = await grantWorkspaceWrite(original, signal);
+    return saveWorkspaceFile(original, bytes, signal, token);
   }
+  if (canSaveWorkspaceFile(artifact))
+    return saveWorkspaceFile(artifact, bytes, signal, undefined, artifact.format.id === 'text');
   if (bytes.byteLength > previewLimit) throw new Error('Save limit is 64 MiB.');
   const pending = await versionedHostSave(artifact, signal);
   const { active } = pending;
@@ -853,9 +996,9 @@ export async function readRange(a: Artifact, offset: number, length: number, sig
         signal,
       ),
     );
-    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-    if (bytes.length !== count) throw new Error('File ended unexpectedly.');
-    result.set(bytes, position);
+    const binary = atob(data);
+    if (binary.length !== count) throw new Error('File ended unexpectedly.');
+    for (let i = 0; i < count; i++) result[position + i] = binary.charCodeAt(i);
   }
   return result.buffer;
 }
@@ -864,9 +1007,25 @@ export async function mediaUrl(
   signal?: AbortSignal,
 ): Promise<{ url: string; release: () => void }> {
   const local = localFiles.get(a.id);
-  const blob =
-    local?.slice(0, local.size, a.format.mime) ??
-    new Blob([await readBytes(a, undefined, false, signal)], { type: a.format.mime });
+  let blob: Blob;
+  if (local) blob = local.slice(0, local.size, a.format.mime);
+  else {
+    // Let the browser spool the blob as it arrives. Only one bounded range crosses
+    // the bridge at a time, including for media larger than the decoded-preview limit.
+    let offset = 0;
+    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      async pull(controller) {
+        signal?.throwIfAborted();
+        if (offset === a.size) return controller.close();
+        const length = Math.min(1024 * 1024, a.size - offset);
+        const bytes = await readRange(a, offset, length, signal);
+        controller.enqueue(new Uint8Array(bytes));
+        offset += bytes.byteLength;
+      },
+    });
+    blob = await new Response(stream, { headers: { 'Content-Type': a.format.mime } }).blob();
+    signal?.throwIfAborted();
+  }
   const url = URL.createObjectURL(blob);
   return { url, release: () => URL.revokeObjectURL(url) };
 }

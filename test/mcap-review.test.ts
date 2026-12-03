@@ -65,7 +65,7 @@ test('MCAP topic sampling returns bounded decoded messages with exact timestamps
   assert.equal(JSON.parse(samples[0].value).codec, 'h264');
   assert.equal(samples[0].channelId, channel.id);
   await assert.rejects(sampleMcap(input, { ...range, channelId: channel.id, limit: 21 }), /20/);
-  const telemetry = await sampleMcap(source(await readFile('samples/robot.mcap')), {
+  const telemetry = await sampleMcap(source(await readFile('test/fixtures/artifacts/robot.mcap')), {
     channelId: 0,
     startNs: '1730000000000000000',
     endNs: '1730000000100000000',
@@ -79,7 +79,7 @@ test('MCAP topic sampling returns bounded decoded messages with exact timestamps
 });
 
 test('MCAP plots retain numeric readings with their original log times', async () => {
-  const input = source(await readFile('samples/robot.mcap'));
+  const input = source(await readFile('test/fixtures/artifacts/robot.mcap'));
   const { statistics } = await McapIndexedReader.Initialize({ readable: input });
   const query = {
     channelId: 1,

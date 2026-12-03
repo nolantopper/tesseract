@@ -14,7 +14,15 @@ const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 export const maxModelParts = 200;
 export const maxModelJoints = 128;
 const xyz = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]);
-const modelAxesPlacement = z.enum(['off', 'corner', 'origin']);
+const modelAxesPlacement = z.enum([
+  'off',
+  'corner',
+  'origin',
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+]);
 export type ModelAxesPlacement = z.infer<typeof modelAxesPlacement>;
 const modelNavigation = z.strictObject({
   scrollSpeed: z.number().min(0.25).max(4).describe('Scroll-to-zoom multiplier. Default is 1.'),

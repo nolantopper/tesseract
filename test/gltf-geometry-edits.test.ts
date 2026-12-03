@@ -8,7 +8,7 @@ import { unpackGlb } from '../src/client/viewers/glb-edits.js';
 import { drillGlb, type GlbDrill } from '../src/client/viewers/gltf-geometry-edits.js';
 
 test('drilling the bench vise makes a through-hole and preserves other meshes', async () => {
-  const raw = await readFile(new URL('../samples/bench-vise.glb', import.meta.url));
+  const raw = await readFile(new URL('./fixtures/artifacts/bench-vise.glb', import.meta.url));
   const source = Uint8Array.from(raw).buffer;
   const engine = await ManifoldModule();
   engine.setup();

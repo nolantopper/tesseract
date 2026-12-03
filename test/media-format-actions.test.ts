@@ -95,7 +95,7 @@ test('MPEG aspect edit only changes video aspect bits inside the program stream'
 });
 
 test('MP4 rotation preserves encoded media and FLAC title reopens', async () => {
-  const video = await fixture('../samples/video.mp4');
+  const video = await fixture('./fixtures/artifacts/video.mp4');
   const rotated = await applyMediaFormatAction(
     'mp4',
     video,

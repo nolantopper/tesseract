@@ -4,7 +4,7 @@
     "tesseract": {
       "type": "stdio",
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/dist/server/index.js", "--root", "${PLUGIN_ROOT}/samples"],
+      "args": ["${PLUGIN_ROOT}/dist/server/index.js"],
       "cwd": "${PLUGIN_ROOT}"
     }
   }

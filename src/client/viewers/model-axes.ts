@@ -9,6 +9,12 @@ const axes = [
 const labelHalfWidth = 8.5;
 const labelHalfHeight = 8;
 
+export function axesLocation(placement: Exclude<ModelAxesPlacement, 'off'>) {
+  return placement === 'origin'
+    ? 'at the origin'
+    : `in the ${placement === 'corner' ? 'top-right' : placement} corner`;
+}
+
 export function createModelAxes(viewport: HTMLCanvasElement) {
   let overlay: HTMLCanvasElement | undefined;
   let context: CanvasRenderingContext2D | null = null;
@@ -37,10 +43,7 @@ export function createModelAxes(viewport: HTMLCanvasElement) {
       viewport.after(overlay);
     }
     if (!context) return;
-    overlay.setAttribute(
-      'aria-label',
-      placement === 'corner' ? 'Model axes in the top-right corner' : 'Model axes at the origin',
-    );
+    overlay.setAttribute('aria-label', `Model axes ${axesLocation(placement)}`);
     if (overlay.width !== viewport.width) overlay.width = viewport.width;
     if (overlay.height !== viewport.height) overlay.height = viewport.height;
 
@@ -68,7 +71,7 @@ export function createModelAxes(viewport: HTMLCanvasElement) {
     for (const { label, direction, color } of axes) {
       let dx: number;
       let dy: number;
-      if (placement === 'corner') {
+      if (placement !== 'origin') {
         projected.copy(direction).applyQuaternion(inverse);
         dx = projected.x * 28;
         dy = -projected.y * 28;
@@ -101,22 +104,41 @@ export function createModelAxes(viewport: HTMLCanvasElement) {
         labelY: dy + (headOn ? 10 : (13 * dy) / length),
       };
     });
-    if (placement === 'corner') {
+    if (placement !== 'origin') {
       const inset = parseFloat(theme.getPropertyValue('--preview-control-inset'));
-      const right = Math.max(
+      const left = placement.endsWith('left');
+      const bottom = placement.startsWith('bottom');
+      // Measure the marks towards the two chosen edges, including head-on dots and labels.
+      const horizontal = left ? -1 : 1;
+      const vertical = bottom ? 1 : -1;
+      const extentX = Math.max(
         1,
         ...marks.map(({ labelX, dx, headOn }) =>
-          Math.max(labelX + labelHalfWidth, dx + (headOn ? 2.5 : 1)),
+          Math.max(horizontal * labelX + labelHalfWidth, horizontal * dx + (headOn ? 2.5 : 1)),
         ),
       );
-      const top = Math.min(
-        -1,
+      const extentY = Math.max(
+        1,
         ...marks.map(({ labelY, dy, headOn }) =>
-          Math.min(labelY - labelHalfHeight, dy - (headOn ? 2.5 : 1)),
+          Math.max(vertical * labelY + labelHalfHeight, vertical * dy + (headOn ? 2.5 : 1)),
         ),
       );
-      x = width - inset - right;
-      y = inset - top;
+      x = left ? inset + extentX : width - inset - extentX;
+      y = bottom ? height - inset - extentY : inset + extentY;
+      if (placement === 'bottom-right') {
+        const toolbar = viewport.closest('.viewport')?.querySelector(':scope > .preview-actions');
+        if (toolbar) {
+          const bounds = viewport.getBoundingClientRect();
+          const actions = toolbar.getBoundingClientRect();
+          // Nested previews may end above or to the left of the main toolbar.
+          if (
+            actions.left < bounds.right - inset &&
+            actions.bottom >= bounds.bottom - inset &&
+            actions.top > bounds.top
+          )
+            y = Math.min(y, actions.top - bounds.top - 8 - extentY);
+        }
+      }
     }
 
     for (const { color, dx, dy, headOn } of marks) {

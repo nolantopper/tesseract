@@ -10,7 +10,7 @@ const encode = (document: unknown) => new TextEncoder().encode(JSON.stringify(do
 const decode = (bytes: ArrayBuffer) => JSON.parse(new TextDecoder().decode(bytes));
 
 test('a single bench vise batch duplicates, moves, and recolors a jaw in a reopenable GLB', async () => {
-  const source = Uint8Array.from(readFileSync('samples/bench-vise.glb')).buffer;
+  const source = Uint8Array.from(readFileSync('test/fixtures/artifacts/bench-vise.glb')).buffer;
   const { document: original, tail } = unpackGlb(source);
   const bytes = editGltfScene(source, 'glb', [
     { kind: 'duplicate', node: 1, as: 'newJaw', name: 'New fixed jaw' },

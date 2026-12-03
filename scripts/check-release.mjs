@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
@@ -13,6 +13,11 @@ export async function checkRelease(directory) {
   const { name, version } = manifest;
   const config = JSON.parse(await readFile(join(root, 'mcp.json'), 'utf8'));
   const mcp = config.mcpServers[name];
+  for (const dependency of ['h5wasm', 'mediabunny', 'react-dom']) {
+    await assert.rejects(access(join(root, 'node_modules', dependency)), { code: 'ENOENT' });
+    assert.ok(await readFile(join(root, 'licenses', dependency + '.txt'), 'utf8'));
+  }
+  await access(join(root, 'licenses', 'mediabunny-source', 'index.ts'));
   const windows = process.platform === 'win32';
   assert.equal(mcp.command, windows ? './runtime/node.exe' : './runtime/node');
   const expand = (value) => value.replaceAll('${PLUGIN_ROOT}', root);
@@ -63,16 +68,12 @@ export async function checkRelease(directory) {
     assert.ok(tools.some((tool) => tool.name === 'artifact_viewer'));
     const picker = await client.callTool({ name: 'artifact_viewer', arguments: {} });
     assert.equal(picker.structuredContent?.picker, true);
-    for (const [path, format] of [
-      ['bench-vise.glb', 'glb'],
-      ['robot.mcap', 'mcap'],
-      ['simulation', 'folder'],
-    ]) {
-      const sample = await client.callTool({ name: 'artifact_open', arguments: { path } });
-      const artifact = sample.structuredContent?.artifact;
-      assert.equal(artifact?.format?.id, format, `Failed to open bundled sample ${path}`);
-      if (format === 'mcap') assert.ok(artifact.mcap?.topics.length, 'Missing MCAP topic summary');
-    }
+    const workspaceFile = await client.callTool({
+      name: 'artifact_open',
+      arguments: { path: 'README.md' },
+    });
+    assert.equal(workspaceFile.isError, true);
+    assert.match(workspaceFile.content[0].text, /No workspace folder is configured/);
     const blocked = await client.callTool({
       name: 'artifact_open',
       arguments: { path: join(root, 'mcp.json') },
@@ -80,6 +81,14 @@ export async function checkRelease(directory) {
     assert.equal(blocked.isError, true);
     const resource = await client.readResource({ uri: 'ui://tesseract/viewer.html' });
     assert.match(resource.contents[0].text, /<title>Tesseract<\/title>/);
+    for (const kind of ['cad', 'laz', 'ifc', 'rhino']) {
+      const decoder = await client.callTool({
+        name: 'artifact_cad_decoder',
+        arguments: { kind, offset: 0 },
+      });
+      const header = Buffer.from(decoder.structuredContent?.data ?? '', 'base64').subarray(0, 4);
+      assert.deepEqual(header, Buffer.from([0, 0x61, 0x73, 0x6d]), `Missing ${kind} decoder`);
+    }
     for (const kind of [
       'data',
       'advanced',

@@ -12,10 +12,8 @@ const { values } = parseArgs({
     'write-file': { type: 'string', multiple: true },
   },
 });
-const store = new ArtifactStore(
-  await FileAccess.create(values.root ?? [process.cwd()], values['write-file']),
-);
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = resolve(here, import.meta.url.endsWith('.ts') ? '../../dist' : '..');
+const store = new ArtifactStore(await FileAccess.create(values.root ?? [], values['write-file']));
 const mcp = createMcpServer(store, resolve(dist, 'embedded/index.html'));
 await mcp.connect(new StdioServerTransport());

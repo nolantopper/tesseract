@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { BufferSource, FLAC, Input, MP4 } from 'mediabunny';
+import {
+  BufferSource,
+  BufferTarget,
+  Conversion,
+  FLAC,
+  Input,
+  MP4,
+  Mp4OutputFormat,
+  Output,
+} from 'mediabunny';
 import { gzipSync, gunzipSync } from 'fflate';
 import { rotateImage, slowGif } from '../src/client/viewers/image-edits.js';
 import { darkenImage } from '../src/client/viewers/exposure-edit.js';
 import { rotateTiff } from '../src/client/viewers/image-orientation.js';
-import { trimMedia } from '../src/client/viewers/media-edits.js';
+import { setMediaTitle, trimMedia } from '../src/client/viewers/media-edits.js';
 import { canDarkenPsd, darkenPsd } from '../src/client/viewers/psd-edits.js';
 import { openHdr, openTiff } from '../src/client/viewers/raster-images.js';
 import { nrrdHeader } from '../src/client/viewers/raster.js';
@@ -34,7 +43,7 @@ function pngChunks(bytes: Uint8Array) {
 }
 
 test('PNG rotates by editing EXIF without replacing its image chunks', async () => {
-  const original = await fixture('../samples/image.png');
+  const original = await fixture('./fixtures/artifacts/image.png');
   const rotated = rotateImage(original, 'png');
   const before = pngChunks(new Uint8Array(original));
   const after = pngChunks(rotated);
@@ -167,7 +176,7 @@ test('Photoshop darkening preserves layers, RLE headers, and ancillary bytes', a
 
 for (const [format, inputFormat, path] of [
   ['flac', FLAC, './fixtures/media/sample.flac'],
-  ['mp4', MP4, '../samples/video.mp4'],
+  ['mp4', MP4, './fixtures/artifacts/video.mp4'],
 ] as const) {
   test(`${format} trim reopens in original container with the same track codecs`, async () => {
     const bytes = await fixture(path);
@@ -180,6 +189,15 @@ for (const [format, inputFormat, path] of [
         await Promise.all((await output.getTracks()).map((track) => track.getCodec())),
         await Promise.all((await input.getTracks()).map((track) => track.getCodec())),
       );
+      const before = await input.getMetadataTags();
+      const after = await output.getMetadataTags();
+      if (format === 'flac') {
+        // The Vorbis comment vendor identifies the library writing the new block.
+        assert.ok(after.raw?.vendor);
+        assert.deepEqual(after, { ...before, raw: { ...before.raw, vendor: after.raw.vendor } });
+      } else {
+        assert.deepEqual(after, before);
+      }
       const trimmed = await output.computeDuration();
       assert.ok(trimmed > 0 && trimmed < duration, `Duration went from ${duration} to ${trimmed}`);
     } finally {
@@ -188,3 +206,49 @@ for (const [format, inputFormat, path] of [
     }
   });
 }
+
+test('changing a video title and trimming preserve its embedded date, artist and custom tags', async () => {
+  const source = await fixture('./fixtures/artifacts/video.mp4');
+  const read = (bytes: ArrayBuffer) =>
+    new Input({ source: new BufferSource(bytes), formats: [MP4] });
+  const input = read(source);
+  const target = new BufferTarget();
+  const date = new Date('2013-02-01T10:11:12Z');
+  const signal = new AbortController().signal;
+  try {
+    const conversion = await Conversion.init({
+      input,
+      output: new Output({ format: new Mp4OutputFormat(), target }),
+      tags: {
+        title: 'Original',
+        artist: 'Recorder',
+        creationTime: date,
+        raw: { test: 'Custom tag' },
+      },
+      copy: { mode: 'forced' },
+      showWarnings: false,
+    });
+    await conversion.execute();
+  } finally {
+    input.dispose();
+  }
+  const tagged = read(target.buffer!);
+  try {
+    const duration = await tagged.computeDuration();
+    const next = await setMediaTitle(target.buffer!, 'mp4', 'Renamed', signal);
+    const trimmed = await trimMedia(next, 'mp4', 0, duration * 0.8, signal);
+    const updated = read(trimmed);
+    try {
+      const tags = await updated.getMetadataTags();
+      assert.equal(tags.creationTime?.getTime(), date.getTime());
+      assert.equal(tags.artist, 'Recorder');
+      assert.equal(tags.title, 'Renamed');
+      assert.equal(tags.raw?.test, 'Custom tag');
+      assert.ok((await updated.computeDuration()) < duration);
+    } finally {
+      updated.dispose();
+    }
+  } finally {
+    tagged.dispose();
+  }
+});

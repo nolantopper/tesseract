@@ -22,7 +22,7 @@ import { withTfliteDescriptionField } from './tflite-fixture.js';
 const fixture = async (path: string) =>
   Uint8Array.from(await readFile(new URL(path, import.meta.url))).buffer;
 const structured = (name: string) => fixture(`./fixtures/structured/${name}`);
-const scientific = (name: string) => fixture(`../samples/scientific/${name}`);
+const scientific = (name: string) => fixture(`./fixtures/artifacts/scientific/${name}`);
 
 test('SQLite changes only the selected row and preserves 64-bit integer values', async () => {
   const bytes = await structured('rows.sqlite');

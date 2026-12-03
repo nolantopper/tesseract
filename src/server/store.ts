@@ -1,21 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
-import { constants, lstatSync, realpathSync, renameSync, type Stats } from 'node:fs';
-import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
+import { constants } from 'node:fs';
+import { access, realpath } from 'node:fs/promises';
 import { detectFormat, formatProbeSize } from '../shared/formats.js';
 import { decodeTextSource, textLimit } from '../shared/text-source.js';
+import { fileReplacementLimit, type DroppedFileMatch } from '../shared/workspace-edit.js';
 import type { Artifact, Selection } from '../shared/types.js';
 import { selectionKey } from '../shared/view.js';
 import { FileAccess } from './files.js';
 import { inspectMcap } from './mcap.js';
-
-function fileRevision(stat: Stats) {
-  return `${stat.ino}-${stat.size}-${stat.mtimeMs}-${stat.ctimeMs}`;
-}
+import { fileRevision, replaceFile } from './replace-file.js';
 
 export class ArtifactStore {
   readonly artifacts = new Map<string, Artifact>();
   readonly selections = new Map<string, Selection>();
+  private readonly writeGrants = new Map<string, { revision: string; token: string }>();
+  private readonly pickedFiles = new Map<string, string>();
   latestId?: string;
   constructor(readonly files: FileAccess) {}
   async inspect(input: string): Promise<Artifact> {
@@ -38,23 +38,69 @@ export class ArtifactStore {
         },
         entries: directory.entries,
       };
-      if (this.artifacts.size >= 128 && !existing) {
-        const first = this.artifacts.keys().next().value!;
-        this.artifacts.delete(first);
-        this.selections.delete(first);
-      }
-      this.artifacts.set(artifact.id, artifact);
+      this.register(artifact);
       return artifact;
     }
-    const file = await this.files.open(input);
+    return this.inspectFile(input);
+  }
+  async inspectPickedFile(input: string, match?: DroppedFileMatch, signal?: AbortSignal) {
+    return this.inspectFile(await realpath(input), randomUUID(), match, signal);
+  }
+  private register(artifact: Artifact) {
+    if (this.artifacts.size >= 128 && !this.artifacts.has(artifact.id)) {
+      const first = this.artifacts.keys().next().value!;
+      this.artifacts.delete(first);
+      this.selections.delete(first);
+      this.writeGrants.delete(first);
+      this.pickedFiles.delete(first);
+    }
+    this.artifacts.set(artifact.id, artifact);
+  }
+  private async inspectFile(
+    input: string,
+    pickedId?: string,
+    match?: DroppedFileMatch,
+    signal?: AbortSignal,
+  ): Promise<Artifact> {
+    const file = await (pickedId ? this.files.openCanonicalFile(input) : this.files.open(input));
     try {
       const revision = fileRevision(file.stat);
-      const existing = [...this.artifacts.values()].find((a) => a.path === file.path);
+      if (match) {
+        const mismatch =
+          'The selected file does not match the dropped preview. Select the original file.';
+        if (
+          basename(file.path).normalize() !== match.name.normalize() ||
+          file.stat.size !== match.size ||
+          match.size > fileReplacementLimit
+        )
+          throw new Error(mismatch);
+        const hash = createHash('sha256');
+        if (match.size) {
+          const stream = file.handle.createReadStream({
+            start: 0,
+            end: match.size - 1,
+            autoClose: false,
+            signal,
+          });
+          for await (const chunk of stream) hash.update(chunk);
+        }
+        if (
+          hash.digest('hex') !== match.sha256 ||
+          fileRevision(await file.handle.stat()) !== revision
+        )
+          throw new Error(mismatch);
+      }
+      signal?.throwIfAborted();
+      const existing = pickedId
+        ? this.artifacts.get(pickedId)
+        : [...this.artifacts.values()].find(
+            (a) => a.path === file.path && !this.pickedFiles.has(a.id),
+          );
       if (existing?.revision === revision) return existing;
       const head = Buffer.alloc(Math.min(formatProbeSize(file.path), file.stat.size));
       await file.handle.read(head, 0, head.length, 0);
       const artifact: Artifact = {
-        id: existing?.id ?? randomUUID(),
+        id: pickedId ?? existing?.id ?? randomUUID(),
         path: file.path,
         name: basename(file.path),
         size: file.stat.size,
@@ -69,12 +115,9 @@ export class ArtifactStore {
           artifact.warning = error instanceof Error ? error.message : 'Cannot inspect MCAP.';
         }
       }
-      if (this.artifacts.size >= 128 && !existing) {
-        const first = this.artifacts.keys().next().value!;
-        this.artifacts.delete(first);
-        this.selections.delete(first);
-      }
-      this.artifacts.set(artifact.id, artifact);
+      signal?.throwIfAborted();
+      this.register(artifact);
+      if (pickedId) this.pickedFiles.set(pickedId, file.path);
       this.selections.delete(artifact.id);
       return artifact;
     } finally {
@@ -82,53 +125,91 @@ export class ArtifactStore {
     }
   }
   async get(id: string, reopenPath?: string) {
+    const picked = this.pickedFiles.get(id);
+    if (picked) return this.inspectFile(picked, id);
     const path = this.artifacts.get(id)?.path ?? reopenPath;
     if (!path) throw new Error('Artifact is no longer registered. Open it again.');
     return this.inspect(path);
   }
-  private requireEditableText(artifact: Artifact) {
+  private editLimit(artifact: Artifact, textOnly: boolean) {
+    const limit = textOnly ? textLimit : fileReplacementLimit;
+    if (artifact.entries || artifact.size > limit || (textOnly && artifact.format.id !== 'text'))
+      throw new Error(
+        textOnly
+          ? 'Direct text editing requires a text file up to 256 KiB.'
+          : 'File replacement requires a regular file up to 64 MiB.',
+      );
+    return limit;
+  }
+  async openEditableFile(artifact: Artifact, textOnly = false) {
     if (!this.files.writableFiles.has(artifact.path))
       throw new Error('This file has not been configured for direct editing.');
-    if (artifact.format.id !== 'text' || artifact.size > textLimit)
-      throw new Error('Direct editing requires a text file up to 256 KiB.');
-  }
-  async openEditableText(artifact: Artifact) {
-    this.requireEditableText(artifact);
+    this.editLimit(artifact, textOnly);
     await access(artifact.path, constants.W_OK);
-    const bytes = await this.read(artifact.id, 0, artifact.size, artifact.revision);
-    decodeTextSource(Uint8Array.from(bytes).buffer);
+    if (textOnly) {
+      const bytes = await this.read(artifact.id, 0, artifact.size, artifact.revision);
+      decodeTextSource(Uint8Array.from(bytes).buffer);
+    }
   }
-  async saveEditableText(id: string, revision: string, bytes: Buffer) {
+  async grantWrite(id: string, revision: string) {
+    const artifact = await this.get(id);
+    if (artifact.id !== id || artifact.revision !== revision)
+      throw new Error('The file changed. Read the open file again before editing.');
+    this.editLimit(artifact, false);
+    if (!this.files.canGrantWrite(artifact.path, this.pickedFiles.has(id)))
+      throw new Error('This file is in a read-only preview location.');
+    await access(artifact.path, constants.W_OK);
+    await access(dirname(artifact.path), constants.W_OK);
+    const existing = this.writeGrants.get(id);
+    if (existing?.revision === revision) return existing.token;
+    const token = randomUUID();
+    this.writeGrants.set(id, { revision, token });
+    return token;
+  }
+  checkWriteAccess(id: string, revision: string, token?: string) {
     const registered = this.artifacts.get(id);
     if (!registered) throw new Error('Artifact is no longer registered. Open it again.');
-    this.requireEditableText(registered);
+    const grant = this.writeGrants.get(id);
+    const picked = this.pickedFiles.has(id);
+    if (
+      (picked || !this.files.writableFiles.has(registered.path)) &&
+      (!token ||
+        grant?.token !== token ||
+        grant.revision !== revision ||
+        !this.files.canGrantWrite(registered.path, picked))
+    )
+      throw new Error('This edit has no write grant for the original file.');
+    return registered;
+  }
+  async saveEditableFile(
+    id: string,
+    revision: string,
+    bytes: Buffer,
+    textOnly = false,
+    token?: string,
+  ) {
+    const registered = this.checkWriteAccess(id, revision, token);
     const path = registered.path;
     const current = await this.get(id);
     if (current.path !== path || current.revision !== revision) return { conflict: true };
-    this.requireEditableText(current);
-    if (bytes.byteLength > textLimit) throw new Error('Edited text exceeds 256 KiB.');
-    decodeTextSource(Uint8Array.from(bytes).buffer);
+    const limit = this.editLimit(current, textOnly);
+    if (bytes.byteLength > limit) throw new Error('The replacement exceeds the file edit limit.');
+    if (textOnly) decodeTextSource(Uint8Array.from(bytes).buffer);
     const format = detectFormat(path, bytes.subarray(0, formatProbeSize(path)));
     if (format.id !== current.format.id) throw new Error('The edit changed the file format.');
 
     await access(path, constants.W_OK);
-    const original = lstatSync(path, { throwIfNoEntry: false });
-    if (!original?.isFile() || realpathSync(path) !== path || fileRevision(original) !== revision)
-      return { conflict: true };
-    const directory = await mkdtemp(join(dirname(path), '.tesseract-'));
-    const temporary = join(directory, 'text');
+    const original = await this.files.openCanonicalFile(path);
     try {
-      await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
-      await chmod(temporary, original.mode & 0o777);
-      // Check and replace without yielding so two saves cannot commit the same revision.
-      const latest = lstatSync(path, { throwIfNoEntry: false });
-      if (!latest?.isFile() || realpathSync(path) !== path || fileRevision(latest) !== revision)
+      if (
+        fileRevision(original.stat) !== revision ||
+        !(await replaceFile(path, original.handle, original.stat, bytes))
+      )
         return { conflict: true };
-      renameSync(temporary, path);
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await original.handle.close();
     }
-    return { artifact: await this.inspect(path) };
+    return { artifact: await this.get(id) };
   }
   async read(id: string, offset: number, length: number, revision: string) {
     const a = await this.get(id);
@@ -142,7 +223,9 @@ export class ArtifactStore {
       offset > a.size
     )
       throw new Error('Invalid byte range (maximum 1 MiB).');
-    const file = await this.files.open(a.path);
+    const file = await (this.pickedFiles.has(id)
+      ? this.files.openCanonicalFile(a.path)
+      : this.files.open(a.path));
     try {
       if (fileRevision(file.stat) !== revision)
         throw new Error('Artifact changed. Refresh the viewer.');

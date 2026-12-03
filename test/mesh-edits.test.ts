@@ -60,7 +60,7 @@ test('OBJ translation and scale leave normals, UVs, and material assignments int
 });
 
 test('ASCII PLY rotation preserves vertex colors, whitespace, and binary-independent face topology', () => {
-  const original = readFileSync('samples/pyramid.ply', 'utf8');
+  const original = readFileSync('test/fixtures/artifacts/pyramid.ply', 'utf8');
   const start = original.indexOf('end_header\n') + 'end_header\n'.length;
   const header = original
     .slice(0, start)
@@ -161,7 +161,7 @@ test('point cloud edits reject authored frames, extra coordinate vectors, and co
       /cannot be rotated safely/,
     );
   }
-  const ply = readFileSync('samples/pyramid.ply', 'utf8').replace(
+  const ply = readFileSync('test/fixtures/artifacts/pyramid.ply', 'utf8').replace(
     'element vertex',
     'obj_info frame camera\nelement vertex',
   );

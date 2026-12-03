@@ -14,11 +14,13 @@ jobs:
       - run: npm run typecheck
       - run: npm run release
       - run: npm test
-      - name: Run browser tests in Google Chrome
-        run: npm run test:browser
+      - run: npx playwright install --with-deps chromium
+      - run: sudo apt-get install -y ffmpeg
+      - run: npm run test:browser
         env:
-          CHROMIUM_PATH: /usr/bin/google-chrome
+          TESSERACT_FFMPEG: /usr/bin/ffmpeg
   package-macos:
+    needs: check
     name: Check the Apple silicon ZIP
     runs-on: macos-15
     steps:

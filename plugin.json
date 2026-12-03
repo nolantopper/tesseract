@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tesseract",
-  "version": "0.9.0",
+  "version": "0.9.2",
   "license": "MIT",
   "description": "Preview local 3D models, archives, scientific files, media, and robotics recordings beside your Codex chat.",
   "keywords": ["artifacts", "3d", "mcap", "viewer"],
@@ -11,17 +11,14 @@
       "interface": {
         "displayName": "Tesseract",
         "shortDescription": "Preview local files beside your chat",
-        "longDescription": "Inspect 3D and CAD models, browse archives, play media, and explore MCAP recordings. Choose a file from your computer in the Tesseract panel.",
+        "longDescription": "Inspect 3D and CAD models, browse archives, play media, and explore MCAP recordings. Open a supported file from your workspace or choose one from your computer in the Tesseract panel.",
         "category": "Developer Tools",
         "brandColor": "#27384B",
         "composerIcon": "./assets/panel-icon.png",
         "composerIconDark": "./assets/panel-icon-light.png",
         "logo": "./assets/panel-icon.png",
         "logoDark": "./assets/panel-icon-light.png",
-        "defaultPrompt": [
-          "Open Tesseract so I can choose a file.",
-          "Preview the bundled bearing bracket."
-        ],
+        "defaultPrompt": ["Open Tesseract so I can choose a file."],
         "capabilities": ["Read", "Interactive"]
       }
     }

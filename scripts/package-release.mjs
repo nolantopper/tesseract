@@ -20,8 +20,8 @@ const mcpConfig = await readJson(join(source, 'mcp.json'));
 const mcp = mcpConfig.mcpServers[name];
 assert.deepEqual(
   mcp.args,
-  ['${PLUGIN_ROOT}/dist/server/index.js', '--root', '${PLUGIN_ROOT}/samples'],
-  'Restore the portable sample root in mcp.json before packaging.',
+  ['${PLUGIN_ROOT}/dist/server/index.js'],
+  'Remove local workspace and write paths from mcp.json before packaging.',
 );
 
 const packageFiles = [
@@ -40,12 +40,6 @@ const packageFiles = [
   'licenses',
   'skills',
   'scripts/configure-plugin.mjs',
-  'samples/bracket.glb',
-  'samples/bench-vise.glb',
-  'samples/bracket.stl',
-  'samples/robot.mcap',
-  'samples/video.mp4',
-  'samples/simulation',
 ];
 
 async function collect(directory, prefix, entries) {
@@ -71,12 +65,24 @@ try {
     await mkdir(dirname(output), { recursive: true });
     await cp(join(source, file), output, { recursive: true });
   }
+  const viewerLicenses = [
+    ['h5wasm/LICENSE.txt', 'h5wasm.txt'],
+    ['mediabunny/LICENSE', 'mediabunny.txt'],
+    ['react-dom/LICENSE', 'react-dom.txt'],
+  ];
+  for (const [upstream, output] of viewerLicenses) {
+    await cp(join(source, 'node_modules', upstream), join(stage, 'licenses', output));
+  }
+  await cp(join(source, 'node_modules/mediabunny/src'), join(stage, 'licenses/mediabunny-source'), {
+    recursive: true,
+  });
   const install = spawnSync(
     process.execPath,
     [
       process.env.npm_execpath,
       'ci',
       '--omit=dev',
+      '--omit=optional',
       '--ignore-scripts',
       '--no-audit',
       '--no-fund',

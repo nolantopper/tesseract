@@ -11,7 +11,9 @@ const source = (bytes: Uint8Array) => ({
 });
 
 test('MCAP topic rename preserves recording payloads and metadata', async () => {
-  const original = source(await readFile(new URL('../samples/robot.mcap', import.meta.url)));
+  const original = source(
+    await readFile(new URL('./fixtures/artifacts/robot.mcap', import.meta.url)),
+  );
   const before = await McapIndexedReader.Initialize({ readable: original });
   const first = [...before.channelsById.values()][0];
   const result = await renameMcapTopic(original, first.id, '/joint_renamed');
