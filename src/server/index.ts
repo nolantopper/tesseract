@@ -10,6 +10,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     root: { type: 'string', multiple: true },
+    host: { type: 'string' },
     'write-file': { type: 'string', multiple: true },
   },
 });
@@ -21,14 +22,18 @@ const roots = [
   ...(values.root ?? []),
   ...positionals.filter((root) => root && !root.startsWith('${')),
 ];
+// Only the Claude package passes --host claude. Without it the server behaves as it does in Codex.
+if (values.host !== undefined && values.host !== 'claude')
+  throw new Error('Unknown --host. The only supported value is claude.');
+const claude = values.host === 'claude';
 const files = await FileAccess.create(roots, values['write-file']);
 const store = new ArtifactStore(files);
-const mcp = createMcpServer(store, resolve(dist, 'embedded/index.html'));
+const mcp = createMcpServer(store, resolve(dist, 'embedded/index.html'), undefined, claude);
 // A host that reports its workspace folders saves the user from configuring them.
 // shortcut: roots/list only exists on 2025-era sessions, use an input-required roots request when
 // a host needs the 2026-07-28 protocol.
 const loadHostRoots = () => {
-  if (!mcp.server.getClientCapabilities()?.roots) return;
+  if (!claude || !mcp.server.getClientCapabilities()?.roots) return;
   files.loadHostRoots(async () => {
     const { roots } = await mcp.server.listRoots(undefined, { timeout: 3000 });
     return roots.flatMap(({ uri }) => {

@@ -30,6 +30,8 @@ import { editModelDescription } from '../../src/client/viewers/machine-model.js'
 import { withTfliteDescriptionField } from '../tflite-fixture.js';
 
 let client: Client, transport: StdioClientTransport, temp: string;
+// The suite runs as Codex does. This second server is started the way the Claude package starts it.
+let claudeClient: Client;
 test.beforeAll(async () => {
   temp = await mkdtemp(resolve(realpathSync(tmpdir()), 'tesseract-browser-'));
   await copyFile(resolve('test/fixtures/artifacts/bracket.stl'), resolve(temp, 'refresh.stl'));
@@ -127,9 +129,24 @@ test.beforeAll(async () => {
   });
   client = new Client({ name: 'tesseract-browser-test', version: '1.0.0' });
   await client.connect(transport);
+  claudeClient = new Client({ name: 'tesseract-browser-test-claude', version: '1.0.0' });
+  await claudeClient.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [
+        resolve('dist/server/index.js'),
+        '--host',
+        'claude',
+        '--root',
+        resolve('test/fixtures/artifacts'),
+      ],
+      stderr: 'pipe',
+    }),
+  );
 });
 test.afterAll(async () => {
   await client?.close();
+  await claudeClient?.close();
   await rm(temp, { recursive: true, force: true });
 });
 async function open(page: Page, path: string, chatContext = false) {
@@ -2577,23 +2594,70 @@ test('unnamed parts keep their highlighted image current in chat and MCP', async
   expect((await getView(identity))?.snapshot).toMatchObject({ selected: { objectId: 'object-2' } });
 });
 
-test('a share is released after the chat reads it and goes quiet', async ({ page }) => {
-  test.setTimeout(60_000);
+test('Codex gets none of the Claude-only behaviour', async ({ page }) => {
+  const names = async (mcp: Client) => (await mcp.listTools()).tools.map(({ name }) => name);
+  const viewer = async (mcp: Client) =>
+    ((await mcp.readResource({ uri: RESOURCE_URI })).contents[0] as { text: string }).text;
+  expect(await names(client)).not.toEqual(expect.arrayContaining(['artifact_panel_poll']));
+  expect(await names(client)).not.toEqual(expect.arrayContaining(['artifact_panel_read']));
+  expect(await names(claudeClient)).toEqual(
+    expect.arrayContaining(['artifact_panel_poll', 'artifact_panel_read', 'artifact_panel_edit']),
+  );
+  expect(await viewer(client)).toContain('<html lang="en">');
+  expect(await viewer(claudeClient)).toContain('<html lang="en" data-host="claude">');
+
   const input = { path: 'bench-vise.glb' };
   const result = await client.callTool({ name: 'artifact_open', arguments: input });
-  const frame = await openEmbedded(page, { input, result, chatContext: true, imageContext: true });
+  const frame = await openEmbedded(page, {
+    input,
+    result,
+    chatContext: true,
+    imageContext: true,
+    theme: 'dark',
+    styles: { variables: { '--color-background-primary': '#181819' } },
+  });
+  await page.evaluate(() => {
+    const call = window.callMcp;
+    window.callMcp = (params) => {
+      if (params.name === 'artifact_panel_poll') document.documentElement.dataset.panelPolls = '1';
+      return call(params);
+    };
+  });
+  await expect(frame.locator('html')).toHaveCSS('background-color', 'rgb(24, 24, 25)');
+  const canvas = await frontView(frame);
+  const bounds = (await canvas.boundingBox())!;
+  await canvas.dblclick({ position: { x: bounds.width * 0.37, y: bounds.height * 0.46 } });
+  const identity = await readPanelReference(page, frame);
+  await getView(identity);
+  // Longer than Claude's release delay: in Codex the share and its highlight stay.
+  await page.waitForTimeout(22_000);
+  await expect(canvas).toHaveAttribute('data-chat-parts', 'object-1');
+  await getView(identity);
+  await expect(page.locator('html')).not.toHaveAttribute('data-panel-polls', '1');
+});
+
+test('Claude releases a share after the chat reads it and goes quiet', async ({ page }) => {
+  test.setTimeout(60_000);
+  const input = { path: 'bench-vise.glb' };
+  const result = await claudeClient.callTool({ name: 'artifact_open', arguments: input });
+  const frame = await openEmbedded(
+    page,
+    { input, result, chatContext: true, imageContext: true },
+    claudeClient,
+  );
+  await expect(frame.locator('html')).toHaveAttribute('data-host', 'claude');
+  await expect(frame.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   const canvas = await frontView(frame);
   const bounds = (await canvas.boundingBox())!;
   await canvas.dblclick({ position: { x: bounds.width * 0.37, y: bounds.height * 0.46 } });
   const identity = await readPanelReference(page, frame);
   await expect(canvas).toHaveAttribute('data-chat-parts', 'object-1');
-  await getView(identity);
+  const read = () => claudeClient.callTool({ name: 'artifact_get_view', arguments: identity });
+  expect((await read()).isError).toBeFalsy();
   await expect(canvas).not.toHaveAttribute('data-chat-parts', /.+/, { timeout: 30_000 });
   await expect(canvas).not.toHaveAttribute('data-selected-part', /.+/);
   await expect(page.locator('html')).toHaveAttribute('data-chat-context', '');
-  expect((await client.callTool({ name: 'artifact_get_view', arguments: identity })).isError).toBe(
-    true,
-  );
+  expect((await read()).isError).toBe(true);
 });
 
 for (const imageOnly of [false, true]) {
@@ -3240,8 +3304,7 @@ test('native panel shares timestamps from a narrow side panel', async ({ page })
       variables: { '--color-background-primary': '#fdfbf9', '--color-text-primary': '#252525' },
     },
   });
-  await expect(frame.locator('html')).toHaveCSS('color', 'rgb(37, 37, 37)');
-  await expect(frame.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(frame.locator('html')).toHaveCSS('background-color', 'rgb(253, 251, 249)');
   const video = frame.getByLabel('Recorded camera video');
   await expect(video).toHaveJSProperty('controls', true);
   const side = frame.getByRole('button', { name: '/camera/side', exact: true });

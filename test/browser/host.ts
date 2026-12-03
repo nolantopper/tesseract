@@ -18,12 +18,6 @@ async function start() {
   frame.style.cssText = 'width:100%;height:100vh;border:0;display:block';
   if (fixture.fullscreen && fixture.displayMode !== 'fullscreen') frame.style.width = '60%';
   document.body.style.margin = '0';
-  // Like a real host, give the page the surface the transparent app shows through.
-  const theme = fixture.theme ?? 'dark';
-  document.documentElement.style.colorScheme = theme;
-  document.body.style.background =
-    fixture.styles?.variables?.['--color-background-primary'] ??
-    (theme === 'dark' ? '#212121' : '#fff');
   document.body.appendChild(frame);
   const bridge = new AppBridge(
     null,

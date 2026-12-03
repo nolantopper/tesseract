@@ -83,6 +83,9 @@ let hostFile:
 let hostWatch:
   { uri: string; supported: Promise<boolean>; subscribed: boolean; changed: boolean } | undefined;
 export const artifactChangedEvent = 'tesseract-artifact-changed';
+// The Claude package's server marks the page. Everything specific to Claude keys off this.
+export const claudeHost = document.documentElement.dataset.host === 'claude';
+export const assistantName = claudeHost ? 'Claude' : 'Codex';
 
 function stopWatchingHostFile() {
   const watch = hostWatch;
@@ -171,7 +174,7 @@ export async function connect(
   app.ontoolinput = async ({ arguments: args }) => {
     const input = artifactFileInput.safeParse(args);
     if (!input.success) {
-      if (args && 'file' in args) onError('Tesseract couldn’t read this file from the host.');
+      if (args && 'file' in args) onError('Tesseract couldn’t read this file from Codex.');
       return;
     }
     if (!canSwitchFile()) return;
@@ -355,7 +358,7 @@ export async function toggleFullscreen() {
     return displayMode === 'fullscreen';
   const actual = await bridge.requestDisplayMode({ mode });
   displayMode = actual.mode;
-  if (actual.mode !== mode) throw new Error('The panel couldn’t change the display mode.');
+  if (actual.mode !== mode) throw new Error(`${assistantName} couldn’t change the display mode.`);
   return displayMode === 'fullscreen';
 }
 async function tool(
@@ -568,9 +571,9 @@ function hostSaveTarget(artifact: Artifact) {
   const active = hostFile;
   const app = bridge;
   if (!app || active?.id !== artifact.id)
-    throw new Error('Open the file in a writable host file tab, or stage the edit instead.');
+    throw new Error('Open the file in a native Codex file tab.');
   if (active.writable === false)
-    throw new Error('The host has not granted versioned write access to this file.');
+    throw new Error('Codex has not granted versioned write access to this file.');
   if (artifact.size > previewLimit) throw new Error('Save limit is 64 MiB.');
   return { app, active };
 }
@@ -588,8 +591,8 @@ async function readHostSave(artifact: Artifact, signal?: AbortSignal) {
   const content = hostResourceContent(resource, active.uri);
   const metadata = writableResource.safeParse(content._meta?.['openai/resource']);
   if (!metadata.success)
-    throw new Error('The host has not granted versioned write access to this file.');
-  if (!('blob' in content)) throw new Error('The host did not return the file’s exact bytes.');
+    throw new Error('Codex has not granted versioned write access to this file.');
+  if (!('blob' in content)) throw new Error('Codex did not return the file’s exact bytes.');
   const file = hostResourceFile(resource, active.uri, active.name);
   const current = new Uint8Array(await file.arrayBuffer());
   const original = new Uint8Array(await readBytes(artifact, previewLimit, false, signal));
@@ -629,7 +632,7 @@ async function writeHostSave(
   }
   if (result.outcome === 'conflict') throw new Error('The file changed. Reload it before saving.');
   if (result.outcome === 'too-large')
-    throw new Error(`The host allows up to ${result.maxBytes} bytes per save.`);
+    throw new Error(`Codex allows up to ${result.maxBytes} bytes per save.`);
   return result.etag;
 }
 

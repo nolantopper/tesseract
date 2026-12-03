@@ -17,7 +17,10 @@
   --radius: var(--border-radius-md, 8px);
   --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   color: var(--text);
-  /* The host surface shows through, so the preview matches wherever the host places it. */
+  background: var(--bg);
+}
+/* Claude shows a preview inline and in its side panel, on different surfaces. Let its own show through. */
+:root[data-host='claude'] {
   background: transparent;
 }
 @media (prefers-color-scheme: dark) {

@@ -14,7 +14,12 @@
     "entry_point": "dist/server/index.js",
     "mcp_config": {
       "command": "node",
-      "args": ["${__dirname}/dist/server/index.js", "${user_config.workspace_folders}"],
+      "args": [
+        "${__dirname}/dist/server/index.js",
+        "--host",
+        "claude",
+        "${user_config.workspace_folders}"
+      ],
       "env": {}
     }
   },

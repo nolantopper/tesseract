@@ -27,6 +27,8 @@ export const releaseAfter = 20 * 1000;
 export class SharedViews {
   private readonly views = new Map<string, SharedView>();
 
+  constructor(private readonly releaseAfterUse = false) {}
+
   share(
     revision: string,
     snapshot: ViewSnapshot,
@@ -94,7 +96,10 @@ export class SharedViews {
     }
     // The chat read or changed this view and then went quiet, so the panel may drop the share.
     const release =
-      !view.command && view.usedAt !== undefined && Date.now() - view.usedAt > releaseAfter;
+      this.releaseAfterUse &&
+      !view.command &&
+      view.usedAt !== undefined &&
+      Date.now() - view.usedAt > releaseAfter;
     return { command: view.command ?? null, ...(release && { release }) };
   }
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Artifact } from '../shared/types';
 import { previewViewAction, type ViewAction, type ViewSnapshot } from '../shared/view';
 import {
+  claudeHost,
   canDownloadArtifact,
   canSaveFile,
   downloadArtifact,
@@ -538,7 +539,7 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
     {
       name: 'tesseract_patch_file',
       description:
-        'Save a byte replacement in place to a file open in a writable host file tab. Read its exact bytes and revision first. This writes to disk.',
+        'Save a byte replacement to the current writable Codex file in place. Read its exact bytes and revision first. This writes to disk.',
       inputSchema: z.toJSONSchema(patchInput),
       annotations: { readOnlyHint: false, consequentialHint: true },
       async execute(input, options) {
@@ -565,7 +566,13 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
       },
     },
   ];
-  const stopServing = servePanelTools(tools, getPanel);
+  // The in-place patch needs a Codex file tab, so Claude is not offered it.
+  const stopServing = claudeHost
+    ? servePanelTools(
+        tools.filter(({ name }) => name !== 'tesseract_patch_file'),
+        getPanel,
+      )
+    : () => {};
   if (typeof modelContext?.registerTool === 'function')
     for (const tool of tools) {
       void Promise.resolve()
@@ -584,8 +591,8 @@ export function registerWebMcp(getPanel: () => LivePanel | undefined) {
   };
 }
 
-// Hosts without page-registered tools reach the same tools through the server, which hands this
-// panel one call at a time.
+// Claude cannot see page-registered tools, so it reaches the same tools through the server, which
+// hands this panel one call at a time.
 function servePanelTools(tools: SiteTool[], getPanel: () => LivePanel | undefined) {
   const panelId = crypto.randomUUID();
   const stopped = new AbortController();
