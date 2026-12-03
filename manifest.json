@@ -1,0 +1,31 @@
+{
+  "manifest_version": "0.3",
+  "name": "tesseract",
+  "display_name": "Tesseract",
+  "version": "0.9.2",
+  "description": "Preview local 3D models, archives, scientific files, media, and robotics recordings beside your Claude chat.",
+  "author": { "name": "Tesseract contributors" },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/nolantopper/tesseract" },
+  "keywords": ["artifacts", "3d", "mcap", "viewer"],
+  "icon": "assets/panel-icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "dist/server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/server/index.js", "${user_config.workspace_folders}"],
+      "env": {}
+    }
+  },
+  "user_config": {
+    "workspace_folders": {
+      "type": "directory",
+      "title": "Workspace folders",
+      "description": "Folders Claude can open files from by name. The file picker works without any.",
+      "multiple": true,
+      "required": false
+    }
+  },
+  "compatibility": { "runtimes": { "node": ">=22.12.0" } }
+}

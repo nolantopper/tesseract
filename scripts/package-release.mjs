@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,24 @@ assert.deepEqual(
   ['${PLUGIN_ROOT}/dist/server/index.js'],
   'Remove local workspace and write paths from mcp.json before packaging.',
 );
+const bundleManifest = await readJson(join(source, 'manifest.json'));
+const claudePlugin = await readJson(join(source, 'claude/.claude-plugin/plugin.json'));
+assert.equal(bundleManifest.version, version);
+assert.equal(claudePlugin.version, version);
+assert.equal(
+  bundleManifest.server.mcp_config.args[0],
+  '${__dirname}/' + bundleManifest.server.entry_point,
+);
+// The Desktop Extension runs on the host's Node, so it leaves out runtime/ and the Codex plugin files.
+const bundleFiles = [
+  'assets',
+  'dist',
+  'node_modules',
+  'licenses',
+  'package.json',
+  'LICENSE',
+  'THIRD_PARTY.md',
+];
 
 const packageFiles = [
   '.agents/plugins/marketplace.json',
@@ -109,6 +127,24 @@ try {
     `${createHash('sha256').update(zip).digest('hex')}  ${archive}\n`,
   );
   console.log(`Packaged and smoke-tested release/${archive}`);
+
+  const bundle = Object.create(null);
+  bundle['manifest.json'] = await readFile(join(source, 'manifest.json'));
+  for (const file of bundleFiles) {
+    const local = join(stage, file);
+    if ((await stat(local)).isDirectory()) await collect(local, file, bundle);
+    else bundle[file] = await readFile(local);
+  }
+  assert.ok(bundle[bundleManifest.server.entry_point], 'The bundle is missing its server entry.');
+  assert.ok(bundle[bundleManifest.icon], 'The bundle is missing its icon.');
+  const mcpb = zipSync(bundle, { level: 6 });
+  const bundleArchive = `${name}-${version}.mcpb`;
+  await writeFile(join(release, bundleArchive), mcpb);
+  await writeFile(
+    join(release, `${bundleArchive}.sha256`),
+    `${createHash('sha256').update(mcpb).digest('hex')}  ${bundleArchive}\n`,
+  );
+  console.log(`Packaged release/${bundleArchive}`);
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }

@@ -1,0 +1,10 @@
+{
+  "name": "tesseract",
+  "displayName": "Tesseract",
+  "version": "0.9.2",
+  "description": "Skill for previewing local files with the Tesseract desktop extension.",
+  "author": { "name": "Tesseract contributors" },
+  "repository": "https://github.com/nolantopper/tesseract",
+  "license": "MIT",
+  "keywords": ["artifacts", "3d", "mcap", "viewer"]
+}

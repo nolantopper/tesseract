@@ -25,6 +25,21 @@ For another platform, [build an install ZIP from source](#develop).
 
 To update, unzip the new download and replace the old `tesseract` folder at the same path. If you set up custom workspace folders, repeat the [workspace access steps](#workspace-access). Otherwise, run `codex plugin add tesseract@tesseract-local` again and reopen Codex. Reopen any Tesseract file tabs to load the updated viewer.
 
+## Install in Claude Desktop
+
+Tesseract also runs as a Claude Desktop extension, in chats and in the Code tab.
+
+1. Download the `.mcpb` asset from the [latest release](https://github.com/nolantopper/tesseract/releases/latest) and open it with Claude Desktop.
+2. Open **Settings → Desktop app → Extensions**, choose **Tesseract**, then **Configure**. Add the folders Claude can open files from by name. The file picker works without any.
+3. To add the Tesseract skill to Claude Code, paste this into Terminal.
+
+   ```sh
+   claude plugin marketplace add nolantopper/tesseract &&
+     claude plugin install tesseract@tesseract
+   ```
+
+In Claude, ask **“Open Tesseract”** or ask Claude to open a file from a configured folder. Claude can read what you select or share and move the preview. Claude changes a file with its own tools and Tesseract reloads it. **Open with Tesseract** file tabs and the draft, autosave, and fast edit flows below are available in Codex. The Claude Code terminal has no Tesseract panel.
+
 ## Open a file
 
 Open a supported workspace file in Codex and choose **Open with Tesseract** when it appears.
