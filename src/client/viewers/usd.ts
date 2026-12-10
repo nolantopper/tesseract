@@ -241,14 +241,15 @@ class StaticUsdComposer extends USDComposer {
       ...variants,
       ...this.externalVariantSelections,
     });
-    if (!match[2]) {
+    const targetPath: string | undefined = match[2] ?? root?.fields.defaultPrim;
+    if (!targetPath) {
       for (const child of object.children) referenceRoots.add(child);
       return object;
     }
     let target: Object3D | undefined = object;
-    for (const name of match[2].split('/').filter(Boolean))
+    for (const name of targetPath.split('/').filter(Boolean))
       target = target?.children.find((child) => child.name === name);
-    if (!target) throw new Error(`USD reference prim is missing: ${match[2]}`);
+    if (!target) throw new Error(`USD reference prim is missing: ${targetPath}`);
     target.removeFromParent();
     referenceRoots.add(target);
     return new Group().add(target);

@@ -247,6 +247,17 @@ test('local purpose opinions override the referenced prim before guide filtering
   assert.equal((await parseUsd(localChild, async () => guide)).empty, true);
 });
 
+test('an implicit reference inherits purpose from the default prim with sibling roots present', async () => {
+  const parent = scene(
+    'def Xform "Instance" (\n prepend references = @asset.usda@\n)\n{\n def Cube "Local"\n {\n }\n}',
+  );
+  const asset = scene(
+    'def Cube "body"\n{\n uniform token purpose = "guide"\n}\ndef Cube "Sibling"\n{\n}',
+    '(\n defaultPrim = "body"\n)',
+  );
+  assert.equal((await parseUsd(parent, async () => asset)).empty, true);
+});
+
 test('a real OpenUSD binary USDC crate renders supported intrinsic geometry', async () => {
   const bytes = await readFile(new URL('./fixtures/simulation/usd-crate.usdc', import.meta.url));
   const parsed = await parseUsd(
