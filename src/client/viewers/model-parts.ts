@@ -1,4 +1,6 @@
+import { modelLimits } from '../../shared/preview-limits';
 import * as T from 'three';
+import { ModelMemoryBudget } from './model-memory';
 import { bakedPartBounds, partBounds } from './model-bounds';
 import {
   modelTextureSlots,
@@ -40,6 +42,7 @@ export interface Part {
 export function partsFromObject(root: T.Object3D): Part[] {
   const parts: Part[] = [];
   let vertices = 0;
+  const memory = new ModelMemoryBudget();
   root.updateMatrixWorld(true);
   root.traverseVisible((object) => {
     if (!(
@@ -53,15 +56,19 @@ export function partsFromObject(root: T.Object3D): Part[] {
       const source: T.BufferGeometry = object.geometry;
       const sourcePosition = source.getAttribute('position');
       vertices += sourcePosition?.count ?? 0;
-      if (
-        !sourcePosition?.count ||
-        sourcePosition.itemSize !== 3 ||
-        vertices > 6_000_000 ||
-        parts.length >= 2000
-      )
-        throw new Error(
-          'Scene exceeds the 6 million vertex or 2,000 part limit, or has invalid positions.',
-        );
+      if (!sourcePosition?.count || sourcePosition.itemSize !== 3)
+        throw new Error('Scene contains invalid vertex positions.');
+      if (vertices > modelLimits.vertices) throw new Error('Scene exceeds 6 million vertices.');
+      const components = attributeNames.reduce(
+        (sum, key) => sum + (source.getAttribute(key)?.itemSize ?? 0),
+        0,
+      );
+      const generatedNormals = object instanceof T.Mesh && !source.getAttribute('normal') ? 3 : 0;
+      memory.baked(
+        source,
+        components + generatedNormals,
+        Array.isArray(object.material) ? object.material.length : 1,
+      );
       for (const name of attributeNames) {
         const attribute = source.getAttribute(name);
         if (!attribute) continue;
@@ -96,7 +103,7 @@ export function partsFromObject(root: T.Object3D): Part[] {
       for (const name of attributeNames) {
         const attribute = geometry.getAttribute(name);
         if (!attribute) continue;
-        const array = Float32Array.from(attribute.array);
+        const array = attribute.array as Float32Array;
         if (array.some((value) => !Number.isFinite(value)))
           throw new Error('Scene contains invalid coordinates.');
         attributes[name] = { array, itemSize: attribute.itemSize };
@@ -150,10 +157,53 @@ export function partsFromObject(root: T.Object3D): Part[] {
   return parts;
 }
 
-export function objectFromParts(parts: Part[], images?: ReadonlyMap<string, ImageBitmap>): T.Group {
+export type TextureBindings = Map<string, Array<(image: ImageBitmap) => void>>;
+
+export function objectFromParts(
+  parts: Part[],
+  images?: ReadonlyMap<string, ImageBitmap>,
+  pending?: TextureBindings,
+): T.Group {
   const group = new T.Group();
+  const add = partBuilder(group, images, pending);
+  for (const part of parts) add(part);
+  return group;
+}
+
+// Yield between batches so the Cancel button can interrupt large worker results.
+export async function previewObjectFromParts(
+  parts: Part[],
+  pending: TextureBindings,
+  signal: AbortSignal,
+) {
+  const group = new T.Group();
+  const add = partBuilder(group, undefined, pending);
+  let deadline = performance.now() + 12;
+  try {
+    signal.throwIfAborted();
+    for (const part of parts) {
+      add(part);
+      if (performance.now() >= deadline) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        signal.throwIfAborted();
+        deadline = performance.now() + 12;
+      }
+    }
+    return group;
+  } catch (error) {
+    pending.clear();
+    disposeModel(group);
+    throw error;
+  }
+}
+
+function partBuilder(
+  group: T.Group,
+  images?: ReadonlyMap<string, ImageBitmap>,
+  pending?: TextureBindings,
+) {
   const textures = new Map<string, T.Texture>();
-  for (const part of parts) {
+  return (part: Part) => {
     const geometry = new T.BufferGeometry();
     for (const [name, attribute] of Object.entries(part.attributes))
       geometry.setAttribute(name, new T.BufferAttribute(attribute.array, attribute.itemSize));
@@ -172,18 +222,27 @@ export function objectFromParts(parts: Part[], images?: ReadonlyMap<string, Imag
       });
       if (surface.emissive) material.emissive.fromArray(surface.emissive);
       if (surface.normalScale) material.normalScale.fromArray(surface.normalScale);
-      if (images && surface.maps) {
+      if ((images || pending) && surface.maps && !part.points && !part.lines) {
         for (const slot of modelTextureSlots) {
           const binding = surface.maps[slot];
-          const image = binding && images.get(binding.image);
-          if (!binding || !image) continue;
-          const key = JSON.stringify(binding);
-          let texture = textures.get(key);
-          if (!texture) {
-            texture = restoreModelTexture(binding, image);
-            textures.set(key, texture);
+          if (!binding) continue;
+          const apply = (image: ImageBitmap) => {
+            const key = JSON.stringify(binding);
+            let texture = textures.get(key);
+            if (!texture) {
+              texture = restoreModelTexture(binding, image);
+              textures.set(key, texture);
+            }
+            material[slot] = texture;
+            material.needsUpdate = true;
+          };
+          const image = images?.get(binding.image);
+          if (image) apply(image);
+          else if (pending) {
+            const bindings = pending.get(binding.image) ?? [];
+            bindings.push(apply);
+            pending.set(binding.image, bindings);
           }
-          material[slot] = texture;
         }
       }
       return material;
@@ -211,8 +270,7 @@ export function objectFromParts(parts: Part[], images?: ReadonlyMap<string, Imag
     if (part.rhinoObjectId) object.userData.rhinoObjectId = part.rhinoObjectId;
     if (part.surfaces) Reflect.set(object.userData, cadSurfaces, part.surfaces);
     group.add(object);
-  }
-  return group;
+  };
 }
 
 export function disposeModel(root: T.Object3D) {

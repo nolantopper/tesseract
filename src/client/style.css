@@ -406,6 +406,14 @@ footer {
   color: var(--muted);
   pointer-events: none;
 }
+.overlay.model-load-status {
+  inset: auto 0 0;
+  gap: 8px;
+  padding: 8px;
+}
+.model-load-status button {
+  pointer-events: auto;
+}
 .preview-note,
 .playback-time {
   color: var(--muted);

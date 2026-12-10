@@ -3,6 +3,8 @@ declare module 'three/examples/jsm/loaders/usd/USDAParser.js' {
     parseData(text: string): {
       specsByPath: Record<string, { specType: number; fields: Record<string, any> }>;
     };
+    _stripBlockComments(text: string): string;
+    _collapseTripleQuotedStrings(text: string): string;
     parseText(text: string): Record<string, any>;
   }
 }

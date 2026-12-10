@@ -1,3 +1,5 @@
+import { previewInputLimit, maxPreviewReadBytes } from '../shared/preview-limits';
+import { detectFormat, formatProbeSize } from '../shared/formats';
 import type { ReadResourceResult } from '@modelcontextprotocol/server';
 
 import { fileReplacementLimit } from '../shared/workspace-edit';
@@ -16,17 +18,33 @@ export function hostResourceContent(resource: ReadResourceResult, uri: string) {
 
 export function hostResourceFile(resource: ReadResourceResult, uri: string, name: string): File {
   const content = hostResourceContent(resource, uri);
+  let limit = previewInputLimit(detectFormat(name, new Uint8Array()));
   let data: BlobPart;
   if ('blob' in content) {
-    if (content.blob.length > 4 * Math.ceil(hostPreviewLimit / 3))
-      throw new Error('Preview limit is 64 MiB.');
-    let binary: string;
+    if (content.blob.length > 4 * Math.ceil(maxPreviewReadBytes / 3))
+      throw new Error(`Preview limit is ${limit / 1024 / 1024} MiB.`);
+    // Decode aligned chunks to avoid a file-sized array of individual characters.
+    const encoded = content.blob.replace(/[ \t\f\r\n]+/g, '');
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    const stride = 4 * 256 * 1024;
     try {
-      binary = atob(content.blob);
+      for (let offset = 0; offset < encoded.length; offset += stride) {
+        const chunk = encoded.slice(offset, offset + stride);
+        if (chunk.endsWith('=') && offset + stride < encoded.length) throw new Error();
+        const binary = atob(chunk);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+        if (offset === 0)
+          limit = previewInputLimit(detectFormat(name, bytes.subarray(0, formatProbeSize(name))));
+        chunks.push(bytes);
+        if (content.blob.length > 4 * Math.ceil(limit / 3)) break;
+      }
     } catch {
       throw new Error('The host returned invalid base64 file bytes.');
     }
-    data = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    if (content.blob.length > 4 * Math.ceil(limit / 3))
+      throw new Error(`Preview limit is ${limit / 1024 / 1024} MiB.`);
+    data = new Blob(chunks);
   } else {
     // Never turn a lossy UTF-8 rendering of binary MCAP into a different file.
     if (/\.mcap$/i.test(name))
@@ -34,6 +52,6 @@ export function hostResourceFile(resource: ReadResourceResult, uri: string, name
     data = content.text;
   }
   const file = new File([data], name, { type: content.mimeType });
-  if (file.size > hostPreviewLimit) throw new Error('Preview limit is 64 MiB.');
+  if (file.size > limit) throw new Error(`Preview limit is ${limit / 1024 / 1024} MiB.`);
   return file;
 }

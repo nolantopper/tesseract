@@ -103,7 +103,7 @@ test.beforeAll(async () => {
   );
   const huge = await openFile(resolve(temp, 'large.glb'), 'w');
   await huge.write(Buffer.from('glTF'));
-  await huge.truncate(65 * 1024 * 1024);
+  await huge.truncate(129 * 1024 * 1024);
   await huge.close();
   const example = resolve(temp, 'example.html');
   const editableStl = resolve(temp, 'editable.stl');
@@ -772,7 +772,7 @@ test('malformed and oversized files fail gracefully and another file still opens
   await open(page, 'invalid.mcap');
   await expect(frame.getByRole('alert')).toBeVisible();
   await open(page, resolve(temp, 'large.glb'));
-  await expect(frame.getByRole('alert')).toContainText('64 MiB');
+  await expect(frame.getByRole('alert')).toContainText('128 MiB');
   await open(page, 'telemetry.json');
   await expect(frame.locator('pre')).toContainText('base_link');
 });
@@ -6352,6 +6352,64 @@ test('Codex autosaves compressed text through the archive worker', async ({ page
   await expect(host).toHaveAttribute('data-saved-file', /\S/);
   const bytes = Buffer.from((await host.getAttribute('data-saved-file'))!, 'base64');
   expect(bytes.subarray(0, 6)).toEqual(source.subarray(0, 6));
+});
+
+async function countDecodedTextures(page: Page) {
+  await page.addInitScript(() => {
+    const decode = window.createImageBitmap.bind(window);
+    window.createImageBitmap = async (...args: Parameters<typeof createImageBitmap>) => {
+      const bitmap = await decode(...args);
+      if (args[0] instanceof Blob && args[0].type === 'image/png') {
+        const state = document.documentElement.dataset;
+        state.decodedTextures = String(Number(state.decodedTextures ?? 0) + 1);
+      }
+      return bitmap;
+    };
+  });
+}
+
+test('original office archive previews its textured scene and accepts camera controls', async ({
+  page,
+}) => {
+  const source = process.env.TESSERACT_OFFICE_ZIP;
+  test.skip(!source, 'Set TESSERACT_OFFICE_ZIP to the original SafeWorld office ZIP.');
+  test.setTimeout(180000);
+  const path = resolve(temp, 'office.zip');
+  await copyFile(source!, path);
+  await countDecodedTextures(page);
+  await open(page, path);
+  const frame = page.frameLocator('#app');
+  await frame.getByRole('button', { name: 'scene.usda', exact: true }).click();
+  const canvas = frame.locator(readyModel);
+  await expect(canvas).toBeVisible({ timeout: 120000 });
+  await expect(frame.getByRole('alert')).toHaveCount(0);
+  const initial = await canvas.screenshot();
+  await expect(frame.locator('html')).toHaveAttribute('data-decoded-textures', '367');
+  await canvas.press('1');
+  expect(await canvas.screenshot()).not.toEqual(initial);
+});
+
+test('office USDZ loading can be canceled and the file reopened with color', async ({ page }) => {
+  const source = process.env.TESSERACT_OFFICE_USDZ;
+  test.skip(!source, 'Set TESSERACT_OFFICE_USDZ to the office USDZ.');
+  test.setTimeout(180_000);
+  const path = resolve(temp, 'office.usdz');
+  await copyFile(source!, path);
+  await open(page, path);
+  const frame = page.frameLocator('#app');
+  await frame.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(frame.getByRole('alert')).toHaveText('Model loading canceled.');
+  await countDecodedTextures(page);
+  const input = { file: { name: 'office.usdz', resourceUri: 'host-resource://office.usdz' } };
+  const result = await client.callTool({ name: 'artifact_open_file', arguments: input });
+  expect(result.isError).toBeFalsy();
+  await openEmbedded(page, { input, result, boundFilePath: path });
+  const canvas = frame.locator(readyModel);
+  await expect(canvas).toBeVisible({ timeout: 120_000 });
+  await expect(frame.locator('html')).toHaveAttribute('data-decoded-textures', '367');
+  const initial = await canvas.screenshot();
+  await canvas.press('1');
+  expect(await canvas.screenshot()).not.toEqual(initial);
 });
 
 test('SafeWorld office crate renders in the native panel', async ({ page }) => {

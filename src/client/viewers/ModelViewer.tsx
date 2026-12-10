@@ -1,3 +1,5 @@
+import { ModelMemoryBudget, modelNodeBytes } from './model-memory';
+import { modelLimits } from '../../shared/preview-limits';
 import { measurementUnit, measureInWorker } from './measure-faces';
 import type {
   FaceMeasurement,
@@ -145,6 +147,8 @@ function ModelScene({
   const [error, setError] = useState('');
   const [emptyScene, setEmptyScene] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadStatus, setLoadStatus] = useState('Loading model…');
+  const [canceled, setCanceled] = useState(false);
   useLayoutEffect(() => {
     callbacks.current = { onSelect, onDeselect, onShareSelection, onSaveCopy, onContext, onReady };
   }, [onContext, onSelect, onDeselect, onShareSelection, onSaveCopy, onReady]);
@@ -160,6 +164,11 @@ function ModelScene({
     };
   }, [captureRef, resolvePartRef, clearSelectionRef]);
   useEffect(() => {
+    if (canceled) {
+      setLoading(false);
+      setError('Model loading canceled.');
+      return;
+    }
     const host = mount.current!;
     const abort = new AbortController();
     let releaseModel: (() => void) | undefined;
@@ -1018,34 +1027,39 @@ function ModelScene({
         disposeModel(object);
         return;
       }
+      const memory = new ModelMemoryBudget();
       let vertices = 0;
-      object.traverse((child) => {
-        const node = parser?.associations.get(child)?.nodes;
-        if (
-          node !== undefined &&
-          parser?.json.nodes[node]?.extensions?.KHR_node_visibility?.visible === false
-        )
-          child.visible = false;
-        if (
-          child instanceof T.Mesh ||
-          child instanceof T.Points ||
-          child instanceof T.LineSegments
-        ) {
-          vertices += child.geometry.getAttribute('position')?.count ?? 0;
-          child.userData.viewerId = `object-${meshes.length}`;
-          meshes.push(child);
-          authoredLayers.set(child, child.layers.mask);
-          if (child instanceof T.Mesh) {
-            surfaces.push(child);
-            for (const m of Array.isArray(child.material) ? child.material : [child.material])
-              m.side = T.DoubleSide;
-          }
-          if (parser) recordPart(child, parser);
-        }
-      });
-      if (!meshes.length || meshes.length > 2000 || vertices > 6_000_000) {
+      try {
+        object.traverse((child) => {
+          const node = parser?.associations.get(child)?.nodes;
+          if (
+            node !== undefined &&
+            parser?.json.nodes[node]?.extensions?.KHR_node_visibility?.visible === false
+          )
+            child.visible = false;
+          if (
+            child instanceof T.Mesh ||
+            child instanceof T.Points ||
+            child instanceof T.LineSegments
+          ) {
+            memory.drawable(child.geometry, child.material);
+            vertices += child.geometry.getAttribute('position')?.count ?? 0;
+            child.userData.viewerId = `object-${meshes.length}`;
+            meshes.push(child);
+            authoredLayers.set(child, child.layers.mask);
+            if (child instanceof T.Mesh) {
+              surfaces.push(child);
+              for (const m of Array.isArray(child.material) ? child.material : [child.material])
+                m.side = T.DoubleSide;
+            }
+            if (parser) recordPart(child, parser);
+          } else memory.reserve(modelNodeBytes);
+        });
+        if (!meshes.length) throw new Error('No renderable geometry found.');
+        if (vertices > modelLimits.vertices) throw new Error('Model exceeds 6 million vertices.');
+      } catch (error) {
         disposeModel(object);
-        throw new Error('Model is empty or exceeds the 2,000 part or 6 million vertex limit.');
+        throw error;
       }
       if (authoredJoints?.length) {
         poseRoot = object;
@@ -1262,7 +1276,6 @@ function ModelScene({
           return `Changed ${partName(mesh)} to ${next} · preview`;
         };
       }
-      showModel();
     };
     function applyPose(id?: string, value?: number) {
       if (!pose) return;
@@ -1280,7 +1293,7 @@ function ModelScene({
       }
     };
     loadModelPreview(artifact, readAsset, abort.signal)
-      .then((model) => {
+      .then(async (model) => {
         if ('empty' in model) {
           if (!abort.signal.aborted) {
             setEmptyScene(true);
@@ -1298,6 +1311,14 @@ function ModelScene({
         releaseModel = model.release;
         source = model.source;
         addRoot(model.object, model.parser, model.joints);
+        let nextUpdate = 0;
+        await model.loadTextures?.((done, total) => {
+          if (performance.now() < nextUpdate && done < total) return;
+          setLoadStatus(`Loading textures… ${done}/${total}`);
+          render();
+          nextUpdate = performance.now() + 250;
+        });
+        if (!abort.signal.aborted) showModel();
       })
       .catch(fail);
     const key = (e: KeyboardEvent) => {
@@ -1412,7 +1433,7 @@ function ModelScene({
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [artifact, currentView, readAsset]);
+  }, [artifact, canceled, currentView, readAsset]);
   useEffect(() => {
     updateChatHighlight.current?.(chatPartIds);
   }, [artifact, chatPartIds]);
@@ -1462,8 +1483,11 @@ function ModelScene({
       <div className="model-canvas" ref={mount} hidden={!!error || emptyScene} />
       <div className="model-announcement" ref={announcement} role="status" />
       {loading && (
-        <div className="overlay" role="status">
-          Loading model…
+        <div className="overlay model-load-status" role="status">
+          {loadStatus}
+          <button type="button" onClick={() => setCanceled(true)}>
+            Cancel
+          </button>
         </div>
       )}
       {emptyScene && <div className="overlay">No visible parts</div>}

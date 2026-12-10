@@ -1,3 +1,5 @@
+import { ModelMemoryBudget } from './model-memory';
+import { modelLimits } from '../../shared/preview-limits';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -36,6 +38,7 @@ async function readIfc(data: ArrayBuffer, wasm: ArrayBuffer, root: Group) {
   });
   if (model < 0) throw new Error('Unable to open IFC model.');
   let vertices = 0;
+  const memory = new ModelMemoryBudget();
   let indices = 0;
   let oversized = false;
   try {
@@ -53,7 +56,7 @@ async function readIfc(data: ArrayBuffer, wasm: ArrayBuffer, root: Group) {
           const indexCount = geometry.GetIndexDataSize();
           vertices += count * (placed.geomType === GEOM_LINE_STRIP ? 2 : 1);
           indices += indexCount;
-          if (root.children.length >= 2000 || vertices > 6_000_000 || indices > 18_000_000) {
+          if (vertices > modelLimits.vertices || indices > 18_000_000) {
             oversized = true;
             return;
           }
@@ -91,6 +94,7 @@ async function readIfc(data: ArrayBuffer, wasm: ArrayBuffer, root: Group) {
           const label = typeof name === 'string' && name ? name.slice(0, 140) + ' · ' : '';
           object.name = `${label}${type} #${expressID}${geometries.size() > 1 ? ` (${i + 1})` : ''}`;
           object.applyMatrix4(new Matrix4().fromArray(placed.flatTransformation));
+          memory.drawable(object.geometry, object.material);
           root.add(object);
         } finally {
           geometry.delete();
@@ -110,9 +114,9 @@ async function readRhino(data: ArrayBuffer, wasm: ArrayBuffer, root: Group, warn
   const objects = doc.objects();
   const geometryLoader = new BufferGeometryLoader();
   let vertices = 0;
+  const memory = new ModelMemoryBudget();
   let skipped = false;
   try {
-    if (objects.count > 2000) throw new Error('Rhino model exceeds the 2,000 object limit.');
     for (let i = 0; i < objects.count; i++) {
       const item = objects.get(i);
       const attributes = item.attributes();
@@ -191,12 +195,13 @@ async function readRhino(data: ArrayBuffer, wasm: ArrayBuffer, root: Group, warn
           continue;
         }
         vertices += object.geometry.getAttribute('position').count;
-        if (vertices > 6_000_000) {
+        if (vertices > modelLimits.vertices) {
           disposeModel(object);
           throw new Error('Rhino geometry exceeds the preview limit.');
         }
         object.name = attributes.name || `Rhino object ${i + 1}`;
         object.userData.rhinoObjectId = attributes.id;
+        memory.drawable(object.geometry, object.material);
         root.add(object);
       } finally {
         source?.delete();

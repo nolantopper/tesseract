@@ -1,3 +1,5 @@
+import { modelLimits, previewInputLimit } from '../../shared/preview-limits';
+import { detectFormat } from '../../shared/formats';
 import {
   Suspense,
   useCallback,
@@ -326,19 +328,24 @@ export default function ContainerViewer({
   const trail = [...breadcrumbs, ...folderCrumbs];
   if (selected) trail.push({ name: leafName(selected.source), navigate: undefined });
 
-  const readEntry = async (path: string, signal: AbortSignal) => {
+  const readEntry = async (
+    path: string,
+    signal: AbortSignal,
+    limit = previewInputLimit(detectFormat(path, new Uint8Array())),
+  ) => {
     const row = contents.find((row) => row.path === path && !row.directory);
     if (!row) throw new Error(`Missing asset: ${path}`);
     if (zip) {
       const entry = zip.entries.get(path)!;
-      const data = await readZipEntry(entry, readArchive(signal));
+      const data = await readZipEntry(entry, readArchive(signal), limit);
       return (await runArchiveWorker({ data, zipEntry: entry }, signal)).data!;
     }
     signal.throwIfAborted();
     return Uint8Array.from(packedEntries![row.source ?? path]).buffer;
   };
 
-  const assetReader = (source: string): AssetReader => {
+  const assetReader = (source: string, child: Artifact): AssetReader => {
+    const limit = previewInputLimit(child.format);
     const cache = new Map<string, Promise<ArrayBuffer>>();
     let bytes = 0;
     return async (reference: string, signal: AbortSignal): Promise<ArrayBuffer> => {
@@ -381,11 +388,11 @@ export default function ContainerViewer({
           zip?.entries.get(path)?.size ??
           packedEntries?.[contents.find((row) => row.path === path)?.source ?? path]?.byteLength;
         if (size === undefined) throw new Error(`Missing asset: ${reference}`);
-        if (cache.size >= 64 || size > 64 * 1024 * 1024 - bytes)
-          throw new Error('Model assets exceed the 64 MiB or 64 file preview limit.');
+        if (cache.size >= modelLimits.assets || size > modelLimits.assetBytes - bytes)
+          throw new Error('Model assets exceed the 256 MiB or 512 file preview limit.');
         bytes += size;
         pending = (
-          dependency ? readBytes(dependency, undefined, false, signal) : readEntry(path, signal)
+          dependency ? readBytes(dependency, limit, false, signal) : readEntry(path, signal, limit)
         ).catch((error) => {
           cache.delete(path);
           bytes -= size;
@@ -435,7 +442,7 @@ export default function ContainerViewer({
       }
       signal.throwIfAborted();
       beforeOpen?.();
-      const readAsset = assetReader(path);
+      const readAsset = assetReader(path, child);
       onPreview?.(child, readAsset);
       setSelected({
         path: workspaceFolder

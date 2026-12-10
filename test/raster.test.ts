@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { openHdr, openTiff } from '../src/client/viewers/raster-images.js';
-import { nrrdDataFile } from '../src/client/viewers/raster.js';
+import { nrrdDataFile, checkedPixels } from '../src/client/viewers/raster.js';
 import { openDicom, openNifti, openNrrd } from '../src/client/viewers/volume-data.js';
 
 async function fixture(name: string) {
   return Uint8Array.from(await readFile(new URL(`./fixtures/raster/${name}`, import.meta.url)))
     .buffer;
 }
+
+test('scientific raster frames allow 4096 square pixels per side and bound larger frames', () => {
+  assert.equal(checkedPixels(4096, 4096), 16_777_216);
+  assert.throws(() => checkedPixels(4096, 4097), /preview limit/);
+});
 
 test('GeoTIFF decodes color and a selected band with projection and bounds', async () => {
   const source = await openTiff(await fixture('bands.tif'));

@@ -1,3 +1,4 @@
+import { modelLimits } from '../../shared/preview-limits';
 import {
   BoxGeometry,
   BufferGeometry,
@@ -24,7 +25,7 @@ import { embeddedModelImage, readModelImage, type ModelImage } from './model-tex
 type Layer = ReturnType<USDAParser['parseData']>;
 export type UsdSpecs = Layer['specsByPath'];
 type LoadAsset = (path: string) => Promise<ArrayBuffer>;
-const maxBytes = 64 * 1024 * 1024;
+const maxBytes = modelLimits.inputBytes;
 const maxValues = 18_000_000;
 const isCrate = (data: ArrayBuffer) => new TextDecoder().decode(data.slice(0, 8)) === 'PXR-USDC';
 const layerName = (path: string) => /\.(usd|usda|usdc)$/i.test(path);
@@ -32,6 +33,22 @@ export const usdPrimPath = /^(?:\/[A-Za-z_][A-Za-z_0-9]*)+$/;
 export const usdAdjustment = 'xformOp:transform:tesseract';
 export const usdAssetRoot = 'tesseract:assetRoot';
 export const usdImportFolder = '__tesseract_imports';
+
+// Avoid rebuilding large numeric arrays one character at a time when the layer
+// contains neither block comments nor multiline strings.
+class PreviewUSDAParser extends USDAParser {
+  tree: Record<string, any> = {};
+  override parseText(text: string) {
+    this.tree = super.parseText(text);
+    return this.tree;
+  }
+  override _stripBlockComments(text: string) {
+    return text.includes('/*') ? super._stripBlockComments(text) : text;
+  }
+  override _collapseTripleQuotedStrings(text: string) {
+    return /"{3}|'{3}/.test(text) ? super._collapseTripleQuotedStrings(text) : text;
+  }
+}
 
 function applyTextPrimMetadata(tree: Record<string, unknown>, specs: UsdSpecs, parent = '') {
   for (const [key, value] of Object.entries(tree)) {
@@ -307,7 +324,7 @@ export async function loadUsdStage(
   name = 'scene.usd',
   previewTextures = false,
 ) {
-  if (data.byteLength > maxBytes) throw new Error('USD exceeds the 64 MiB preview limit.');
+  if (data.byteLength > maxBytes) throw new Error('USD exceeds the 128 MiB preview limit.');
   const warnings = new Set<string>();
   const assets: Record<string, Layer> = Object.create(null);
   const packageFiles = new Map<string, ArrayBuffer>();
@@ -330,26 +347,30 @@ export async function loadUsdStage(
       throw new Error('USDZ must begin with a USD root layer.');
     rootName = entries[0].path;
     const expanded = entries.reduce((sum, entry) => sum + entry.size, 0);
-    if (expanded > maxBytes) throw new Error('USDZ expands beyond the 64 MiB preview limit.');
+    if (expanded > modelLimits.assetBytes)
+      throw new Error('USDZ expands beyond the 256 MiB preview limit.');
     for (const entry of entries) {
       if (!layerName(entry.path)) continue;
-      packageFiles.set(entry.path, decodeZipEntry(await readZipEntry(entry, read), entry));
+      packageFiles.set(
+        entry.path,
+        decodeZipEntry(await readZipEntry(entry, read, maxBytes), entry),
+      );
     }
     if (previewTextures)
       readPackageImage = async (path) => {
         const entry = zip.entries.get(path);
         if (entry && !entry.directory)
-          return decodeZipEntry(await readZipEntry(entry, read), entry);
+          return decodeZipEntry(await readZipEntry(entry, read, maxBytes), entry);
       };
   }
 
   const texturePath = async (layer: string, value: unknown) => {
-    if (!readPackageImage || typeof value !== 'string') return;
+    if (!previewTextures || typeof value !== 'string') return;
     try {
-      const path = resolvePath(layer, value.replace(/^@|@$/g, ''), true);
-      if (!seenImages.has(path) && seenImages.size < 64) {
+      const path = resolvePath(layer, value.replace(/^@|@$/g, ''), packaged);
+      if (!seenImages.has(path) && seenImages.size < modelLimits.assets) {
         seenImages.add(path);
-        const bytes = await readPackageImage(path);
+        const bytes = packaged ? await readPackageImage?.(path) : await loadAsset(path);
         const image = bytes && readModelImage(bytes);
         if (image) images.set(path, image);
       }
@@ -383,7 +404,7 @@ export async function loadUsdStage(
         }
       }
       totalBytes += bytes.byteLength;
-      if (totalBytes > maxBytes) throw new Error('USD layers exceed the 64 MiB preview limit.');
+      if (totalBytes > maxBytes) throw new Error('USD layers exceed the 128 MiB preview limit.');
       let layer: Layer;
       let subLayers: string[] = [];
       if (isCrate(bytes)) {
@@ -399,12 +420,12 @@ export async function loadUsdStage(
         }
         if (!/^\uFEFF?#usda 1\.0(?:\r?\n|$)/.test(text))
           throw new Error('USD layer header is invalid.');
-        const parser = new USDAParser();
-        const tree = parser.parseText(text);
-        const header = tree['#usda 1.0'];
-        subLayers = [...String(header?.subLayers ?? '').matchAll(/@([^@]+)@/g)].map((m) => m[1]);
+        const parser = new PreviewUSDAParser();
         // Treat authored overrides as sparse definitions so sublayer opinions can merge.
         layer = parser.parseData(text.replace(/^(\s*)over\s+/gm, '$1def '));
+        const tree = parser.tree;
+        const header = tree['#usda 1.0'];
+        subLayers = [...String(header?.subLayers ?? '').matchAll(/@([^@]+)@/g)].map((m) => m[1]);
         if (typeof header?.metersPerUnit === 'string')
           layer.specsByPath['/'].fields.metersPerUnit = Number(header.metersPerUnit);
         applyTextPrimMetadata(tree, layer.specsByPath);
@@ -504,7 +525,17 @@ export async function parseUsd(
     name,
     true,
   );
-  let inactiveGeometry = false;
+  const geometryTypes = new Set([
+    'Mesh',
+    'Points',
+    'Cube',
+    'Sphere',
+    'Cylinder',
+    'Cone',
+    'Capsule',
+    'Plane',
+  ]);
+  let omittedGeometry = false;
   for (const [key, layer] of Object.entries(assets)) {
     const prepared: Layer = {
       specsByPath: Object.fromEntries(
@@ -521,6 +552,20 @@ export async function parseUsd(
         excluded.add(path);
         inactive.add(path);
       }
+      if (spec.specType === 6 && geometryTypes.has(spec.fields.typeName)) {
+        // Purpose is inherited. Keep the transform and children of guide geometry,
+        // including descendants that explicitly author a render or default purpose.
+        let prim = path;
+        while (prim) {
+          const purpose = prepared.specsByPath[`${prim}.purpose`]?.fields.default;
+          if (purpose === 'guide') {
+            spec.fields.typeName = 'Xform';
+            omittedGeometry = true;
+          }
+          if (purpose) break;
+          prim = prim.slice(0, prim.lastIndexOf('/'));
+        }
+      }
       if (path.endsWith('.visibility') && spec.fields.default === 'invisible')
         excluded.add(path.slice(0, -'.visibility'.length));
     }
@@ -533,11 +578,9 @@ export async function parseUsd(
             key === rootKey &&
             inactive.has(prim) &&
             spec.specType === 6 &&
-            ['Mesh', 'Points', 'Cube', 'Sphere', 'Cylinder', 'Cone', 'Capsule', 'Plane'].includes(
-              spec.fields.typeName,
-            )
+            geometryTypes.has(spec.fields.typeName)
           )
-            inactiveGeometry = true;
+            omittedGeometry = true;
           delete prepared.specsByPath[path];
         }
       }
@@ -556,7 +599,7 @@ export async function parseUsd(
       return;
     }
     vertices += positions?.count ?? 0;
-    if (vertices > 6_000_000) throw new Error('USD exceeds the 6 million vertex limit.');
+    if (vertices > modelLimits.vertices) throw new Error('USD exceeds the 6 million vertex limit.');
     if (positions)
       for (let i = 0; i < positions.array.length; i++)
         if (!Number.isFinite(positions.array[i]))
@@ -564,8 +607,7 @@ export async function parseUsd(
   });
   for (const empty of emptyMeshes) empty.removeFromParent();
   if (emptyMeshes.length) warnings.add('USD meshes without point data are not displayed.');
-  if (!vertices && inactiveGeometry)
-    return { object, warnings: [...warnings], images, empty: true };
+  if (!vertices && omittedGeometry) return { object, warnings: [...warnings], images, empty: true };
   if (!vertices)
     throw new Error(warnings.size ? [...warnings].join(' ') : 'No renderable USD geometry found.');
   return { object, warnings: [...warnings], images };

@@ -129,9 +129,50 @@ test('USDZ composes internal relative references and rejects traversal, damaged 
   await assert.rejects(parseUsd(bad.buffer, missing), /ZIP|USD/);
   const huge = zipSync({
     'root.usda': new Uint8Array(scene(cube)),
-    padding: new Uint8Array(64 * 1024 * 1024),
+    padding: new Uint8Array(0),
   });
+  // Advertise an oversized member without allocating or expanding it.
+  const central = Buffer.from(huge.buffer).lastIndexOf(Buffer.from([0x50, 0x4b, 1, 2]));
+  new DataView(huge.buffer).setUint32(central + 24, 256 * 1024 * 1024, true);
   await assert.rejects(parseUsd(huge.buffer, missing), /expands beyond/);
+});
+
+test('USD loads more than 64 companion textures and bounds distinct asset requests', async () => {
+  const shaders = Array.from(
+    { length: 513 },
+    (_, i) => `def Shader "Image${i}"\n{\n asset inputs:file = @textures/${i}.png@\n}`,
+  );
+  const image = await readFile(new URL('./fixtures/artifacts/image.png', import.meta.url));
+  const bytes = Uint8Array.from(image).buffer;
+  let requests = 0;
+  const result = await parseUsd(scene([cube, ...shaders].join('\n')), async () => {
+    requests++;
+    return bytes;
+  });
+  assert.equal(requests, 512);
+  assert.equal(result.images.size, 512);
+  assert(result.warnings.some((warning) => warning.includes('textures')));
+});
+
+test('guide geometry keeps transforms for children with an explicit render purpose', async () => {
+  const data = scene(`def Cube "Guide"
+{
+  uniform token purpose = "guide"
+  double3 xformOp:translate = (4, 0, 0)
+  def Cube "Hidden"
+  {
+  }
+  def Cube "Shown"
+  {
+    uniform token purpose = "render"
+  }
+}`);
+  const { object } = await parseUsd(data, missing);
+  assert.deepEqual(
+    meshes(object).map((mesh) => mesh.name),
+    ['Shown'],
+  );
+  assert.equal(new Box3().setFromObject(object).getCenter(new Vector3()).x, 4);
 });
 
 test('a real OpenUSD binary USDC crate renders supported intrinsic geometry', async () => {

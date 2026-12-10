@@ -94,7 +94,7 @@ export default function RasterViewer({
         path &&
         (await (readAsset ? readAsset(path, signal) : readWorkspaceAsset(artifact, path, signal)));
       if (detached && detached.byteLength + data.byteLength > rasterInputLimit)
-        throw new Error('Image and its data exceed 64 MiB.');
+        throw new Error('Image and its data exceed 128 MiB.');
       const parser = await embeddedParserWorker(rasterWorkerUrl, signal);
       if (signal.aborted) {
         parser.terminate();

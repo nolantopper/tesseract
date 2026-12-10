@@ -1,14 +1,8 @@
+import { rasterLimits } from '../../shared/preview-limits';
 import { Gunzip, gzipSync } from 'fflate';
 import * as nifti from 'nifti-reader-js';
 import dicomParser from 'dicom-parser';
-import {
-  checkedPixels,
-  grayscale,
-  nrrdDataFile,
-  nrrdHeader,
-  rasterInputLimit,
-  type RasterSource,
-} from './raster';
+import { checkedPixels, grayscale, nrrdDataFile, nrrdHeader, type RasterSource } from './raster';
 
 type Scalar = keyof typeof scalarReaders;
 const scalarReaders = {
@@ -27,7 +21,7 @@ function boundedGunzip(bytes: Uint8Array) {
   const chunks: Uint8Array[] = [];
   const gunzip = new Gunzip((chunk) => {
     length += chunk.length;
-    if (length > rasterInputLimit) throw new Error('Expanded image exceeds 64 MiB.');
+    if (length > rasterLimits.volumeBytes) throw new Error('Expanded image exceeds 128 MiB.');
     chunks.push(chunk);
   });
   // Limit how much a synchronous inflate call can allocate before checking its output.
@@ -54,7 +48,7 @@ function volumeShape(dims: number[]) {
   if (dims.length < 2 || dims.length > 3 || dims.some((n) => !Number.isInteger(n) || n <= 0))
     throw new Error('Preview supports scalar image volumes with two or three dimensions.');
   const shape = [dims[0]!, dims[1]!, dims[2] ?? 1] as const;
-  if (shape[0] * shape[1] * shape[2] > rasterInputLimit)
+  if (shape[0] * shape[1] * shape[2] > 64 * 1024 * 1024)
     throw new Error('Volume exceeds the voxel limit.');
   return shape;
 }
@@ -219,9 +213,9 @@ export function openNrrd(data: ArrayBuffer, detached?: ArrayBuffer) {
     throw new Error('Invalid NRRD endianness.');
   let value: (index: number) => number;
   if (['txt', 'text', 'ascii'].includes(encoding)) {
-    const values = new Float64Array(count);
-    if (values.byteLength > rasterInputLimit)
+    if (count * Float64Array.BYTES_PER_ELEMENT > rasterLimits.volumeBytes)
       throw new Error('Text volume exceeds the preview limit.');
+    const values = new Float64Array(count);
     let index = 0;
     for (const item of new TextDecoder().decode(bytes).matchAll(/\S+/g)) {
       if (index >= count) throw new Error('Too many NRRD voxel values.');

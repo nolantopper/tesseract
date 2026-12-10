@@ -1,3 +1,4 @@
+import { modelLimits, rasterLimits, tableLimits } from '../shared/preview-limits.js';
 import { cadDecoder } from './cad.js';
 import { McpServer } from '@modelcontextprotocol/server';
 import {
@@ -257,7 +258,10 @@ export function createMcpServer(
       result({
         formats,
         limits: {
-          modelBytes: 64 * 1024 * 1024,
+          modelBytes: modelLimits.inputBytes,
+          model: modelLimits,
+          raster: rasterLimits,
+          table: tableLimits,
           embeddedMediaBytes: 64 * 1024 * 1024,
           textBytes: 256 * 1024,
           mcapUnindexedBytes: 32 * 1024 * 1024,

@@ -1,3 +1,4 @@
+import { tableLimits } from '../../shared/preview-limits';
 import initSqlJs from 'sql.js/dist/sql-wasm-inline.js';
 import type { Database } from 'sql.js';
 import {
@@ -15,12 +16,12 @@ import { parseNumericEdit } from '../../shared/numeric-edit';
 
 const pageSize = 64;
 const columnLimit = 64;
-const rangeBytes = 64 * 1024 * 1024;
+const rangeBytes = tableLimits.decodedPageBytes;
 const sqliteMagic = 'SQLite format 3\0';
 const quote = (identifier: string) => '"' + identifier.replaceAll('"', '""') + '"';
 
 async function openSqlite(file: AsyncBuffer) {
-  if (file.byteLength > rangeBytes) throw new Error('SQLite preview limit is 64 MiB.');
+  if (file.byteLength > tableLimits.readBytes) throw new Error('SQLite preview limit is 128 MiB.');
   const data = new Uint8Array(await file.slice(0));
   if (new TextDecoder().decode(data.subarray(0, 16)) !== sqliteMagic)
     throw new Error('Invalid SQLite database.');

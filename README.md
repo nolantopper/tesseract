@@ -46,6 +46,8 @@ Ask your agent to open a file by name, or ask **“Open Tesseract”** and choos
 
 In Codex, you can also open a supported workspace file and choose **Open with Tesseract** when it appears. If Codex opens the file in a built-in viewer or the option is missing, ask **“Open Tesseract”**.
 
+Open a self-contained USDZ directly. For a USD scene with separate textures or layers, open the containing folder or ZIP, then select the root USD file. Geometry appears first while textures load. Choose **Cancel** in the loading overlay to stop a model preview.
+
 ## Work on a file with your agent
 
 - **Inspect a model.** Drag to orbit, right-drag to pan, and scroll to zoom. To frame the whole model again, ask your agent to fit it in the viewer. Shift-click several parts, then double-click one to share the group with chat.
@@ -111,7 +113,9 @@ Tesseract previews 3D and CAD models, robotics recordings, images, audio, video,
 - **Frame a 3D model.** With the viewer focused, press the **Home** key to fit the whole model in view.
 - **Change the angle.** Press **0** for perspective or **1–6** for standard views. Press **Escape** to clear a selection.
 - **Go fullscreen.** Press **F** in panels that support it and **Escape** to exit.
-- **Open a large file.** Most previews have a 64 MiB limit. For larger audio or video files, use **Open file** or drag and drop.
+- **Large 3D scenes.** Tesseract budgets 512 MiB for estimated scene memory, including geometry buffers, materials, and scene objects. Scenes with many small parts can open when they fit this budget. Model inputs can be up to 128 MiB, with up to 6 million vertices. The model and its linked files share a 256 MiB budget. Expanded USDZ packages also have a 256 MiB limit. Individual decoders may have lower limits.
+- **USD textures.** The preview loads up to 512 textures and scales them down when their combined size exceeds 67,108,864 decoded pixels. This affects preview resolution only.
+- **Other large files.** Scientific raster previews allow 128 MiB of input and 16,777,216 pixels per frame. SQLite inputs and Parquet page reads allow 128 MiB, with a separate 64 MiB Parquet decode budget. For larger audio or video files, use **Open file** or drag and drop.
 - **Edit a file.** Same-format replacements support up to 64 MiB. The text editor supports UTF‑8 files up to 256 KiB.
 
 </details>

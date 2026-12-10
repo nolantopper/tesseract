@@ -1,3 +1,4 @@
+import { modelLimits } from '../../shared/preview-limits';
 import type { Object3D } from 'three';
 import type { GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { joinAssetReference } from '../../shared/asset-path';
@@ -7,7 +8,13 @@ import advancedWorkerUrl from './advanced.worker?worker&url';
 import cadWorkerUrl from './cad.worker?worker&url';
 import { parseMeshAsset } from './mesh-assets';
 import type { Joint } from './model-joints';
-import { disposeModel, objectFromParts, partsFromObject, type Part } from './model-parts';
+import {
+  disposeModel,
+  previewObjectFromParts,
+  partsFromObject,
+  type Part,
+  type TextureBindings,
+} from './model-parts';
 import type { ModelImage } from './model-textures';
 import ModelWorker from './model.worker?worker&inline';
 import { parsePrintModel } from './print-model';
@@ -16,6 +23,7 @@ type ModelPreview =
   | { empty: true }
   | {
       object: Object3D;
+      loadTextures?: (progress: (done: number, total: number) => void) => Promise<void>;
       parser?: GLTFParser;
       source?: ArrayBuffer;
       joints?: Joint[];
@@ -40,7 +48,7 @@ export async function loadModelPreview(
   companion: ViewerProps['readAsset'],
   signal: AbortSignal,
 ): Promise<ModelPreview> {
-  const data = await readBytes(artifact, undefined, false, signal);
+  const data = await readBytes(artifact, modelLimits.inputBytes, false, signal);
   signal.throwIfAborted();
   const { id: format } = artifact.format;
   if (format === '3mf' || format === 'amf') return parsePrintModel(format, data, signal);
@@ -51,12 +59,13 @@ export async function loadModelPreview(
     signal.throwIfAborted();
     let pending = assets.get(path);
     if (!pending) {
-      if (assets.size >= 64) throw new Error('Model exceeds the 64 linked asset limit.');
+      if (assets.size >= modelLimits.assets)
+        throw new Error('Model exceeds the 512 linked asset limit.');
       pending = (companion ? companion(path, signal) : readAsset(artifact, path, signal)).then(
         (bytes) => {
+          if (assetBytes + bytes.byteLength > modelLimits.assetBytes)
+            throw new Error('Model and linked assets exceed 256 MiB.');
           assetBytes += bytes.byteLength;
-          if (assetBytes > 64 * 1024 * 1024)
-            throw new Error('Model and linked assets exceed 64 MiB.');
           return bytes;
         },
       );
@@ -72,30 +81,54 @@ export async function loadModelPreview(
   const result = await loadModelInWorker(artifact, data, loadAsset, signal);
   signal.throwIfAborted();
   if (result.empty) return { empty: true };
-  const images = new Map<string, ImageBitmap>();
-  try {
-    let pixels = 0;
-    for (const [name, { data, mime, width, height }] of result.images ?? []) {
-      // Bound decoded storage separately from the package's encoded byte limit.
-      if (pixels + width * height > 32 * 1024 * 1024) continue;
-      try {
-        const image = await createImageBitmap(new Blob([data], { type: mime }), {
-          imageOrientation: 'flipY',
-          premultiplyAlpha: 'none',
-          colorSpaceConversion: 'none',
-        });
-        images.set(name, image);
-        pixels += width * height;
-      } catch {
-        // A texture that fails to decode leaves the material's base values in place.
+  const bindings: TextureBindings = new Map();
+  const object = await previewObjectFromParts(result.parts ?? [], bindings, signal);
+  const images = result.images;
+  if (!images?.size) return { object, joints: result.joints };
+  return {
+    object,
+    joints: result.joints,
+    async loadTextures(progress) {
+      const requestedPixels = [...images.values()].reduce(
+        (sum, image) => sum + image.width * image.height,
+        0,
+      );
+      const scale = Math.min(1, Math.sqrt(modelLimits.texturePixels / requestedPixels));
+      let pixels = 0;
+      let done = 0;
+      const total = images.size;
+      for (const [name, { data, mime, width, height }] of images) {
+        signal.throwIfAborted();
+        const apply = bindings.get(name);
+        const targetWidth = Math.max(1, Math.floor(width * scale));
+        const targetHeight = Math.max(1, Math.floor(height * scale));
+        const targetPixels = targetWidth * targetHeight;
+        if (apply && pixels + targetPixels <= modelLimits.texturePixels) {
+          const bitmap = await createImageBitmap(new Blob([data], { type: mime }), {
+            ...(scale < 1 && {
+              resizeWidth: targetWidth,
+              resizeHeight: targetHeight,
+              resizeQuality: 'high',
+            }),
+            imageOrientation: 'flipY',
+            premultiplyAlpha: 'none',
+            colorSpaceConversion: 'none',
+          }).catch(() => undefined);
+          if (signal.aborted) {
+            bitmap?.close();
+            signal.throwIfAborted();
+          }
+          if (bitmap) {
+            for (const bind of apply) bind(bitmap);
+            pixels += targetPixels;
+          }
+        }
+        images.delete(name);
+        bindings.delete(name);
+        progress(++done, total);
       }
-      signal.throwIfAborted();
-    }
-    return { object: objectFromParts(result.parts ?? [], images), joints: result.joints };
-  } catch (error) {
-    for (const image of images.values()) image.close();
-    throw error;
-  }
+    },
+  };
 }
 
 async function loadModelInWorker(
@@ -130,8 +163,8 @@ async function loadModelInWorker(
       cancel = () => reject(signal.reason);
       signal.addEventListener('abort', cancel, { once: true });
       timer = window.setTimeout(
-        () => reject(new Error('Model parsing exceeded 20 seconds.')),
-        20_000,
+        () => reject(new Error('Model parsing exceeded 90 seconds.')),
+        modelLimits.parseTimeoutMs,
       );
       worker.onmessage = async ({ data: message }: MessageEvent<WorkerMessage>) => {
         if (!active || signal.aborted) return;
