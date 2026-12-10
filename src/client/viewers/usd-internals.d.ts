@@ -21,12 +21,15 @@ declare module 'three/examples/jsm/loaders/usd/USDCParser.js' {
   }
 }
 declare module 'three/examples/jsm/loaders/usd/USDComposer.js' {
-  import type { Group, Mesh, Object3D, Texture, Wrapping } from 'three';
+  import type { Group, Mesh, MeshStandardMaterial, Object3D, Texture, Wrapping } from 'three';
   export class USDComposer {
     assets: Record<string, any>;
     externalVariantSelections: Record<string, string>;
     specsByPath: Record<string, { specType: number; fields: Record<string, any> }>;
     applyTransform(obj: Object3D, fields: Record<string, any>, attrs?: Record<string, any>): void;
+    _getAttributes(path: string): Record<string, any>;
+    _applyPreviewSurface(material: MeshStandardMaterial, path: string): void;
+    _applyOpenPBRSurface(material: MeshStandardMaterial, path: string): void;
     _buildHierarchy(parent: Object3D, path: string): void;
     _findSingleMesh(group: Group): Mesh | null;
     _loadTexture(

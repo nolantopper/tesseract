@@ -14,6 +14,7 @@ export const cadSurfaces = Symbol('CAD surfaces');
 
 type Material = {
   color: [number, number, number];
+  mappedColor?: [number, number, number];
   opacity: number;
   metalness: number;
   roughness: number;
@@ -118,7 +119,11 @@ export function partsFromObject(root: T.Object3D): Part[] {
               maps[slot] = texture;
           }
           return {
-            color: (surface.color ?? new T.Color(0x94a8bb)).toArray() as [number, number, number],
+            color:
+              surface.userData.usdFallbackColor ??
+              ((surface.color ?? new T.Color(0x94a8bb)).toArray() as [number, number, number]),
+            ...(maps.map &&
+              surface.userData.usdFallbackColor && { mappedColor: surface.color.toArray() }),
             opacity: surface.opacity ?? 1,
             metalness: surface.metalness ?? 0.12,
             roughness: surface.roughness ?? 0.48,
@@ -233,6 +238,8 @@ function partBuilder(
               texture = restoreModelTexture(binding, image);
               textures.set(key, texture);
             }
+            if (slot === 'map' && surface.mappedColor)
+              material.color.fromArray(surface.mappedColor);
             material[slot] = texture;
             material.needsUpdate = true;
           };

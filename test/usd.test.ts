@@ -53,13 +53,12 @@ test('USD primitives preserve names, material colors, transforms, axis and stage
   assert.deepEqual(primitives.warnings, []);
 });
 
-test('USD polygon meshes preserve geometry and report static animation and texture limitations', async () => {
+test('USD polygon meshes preserve geometry and report static animation', async () => {
   const data = scene(
     `def Mesh "triangle"\n{\n point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n int[] faceVertexCounts = [3]\n int[] faceVertexIndices = [0, 1, 2]\n double3 xformOp:translate.timeSamples = {\n 0: (0, 0, 0),\n 1: (2, 0, 0)\n }\n}\ndef Shader "texture"\n{\n asset inputs:file = @image.png@\n}`,
   );
   const parsed = await parseUsd(data, missing);
   assert.equal(meshes(parsed.object)[0].geometry.getAttribute('position').count, 3);
-  assert(parsed.warnings.some((warning) => warning.includes('texture')));
   assert(parsed.warnings.some((warning) => warning.includes('initial pose')));
 });
 
@@ -137,21 +136,64 @@ test('USDZ composes internal relative references and rejects traversal, damaged 
   await assert.rejects(parseUsd(huge.buffer, missing), /expands beyond/);
 });
 
-test('USD loads more than 64 companion textures and bounds distinct asset requests', async () => {
+test('unused shader declarations leave the texture budget available to visible meshes', async () => {
   const shaders = Array.from(
     { length: 513 },
-    (_, i) => `def Shader "Image${i}"\n{\n asset inputs:file = @textures/${i}.png@\n}`,
+    (_, i) => `def Shader "Unused${i}"\n{\n asset inputs:file = @unused-${i}.png@\n}`,
+  ).join('\n');
+  const panel = `#usda 1.0
+def Xform "Panel"
+{
+    def Mesh "Plane"
+    {
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </Panel/Paint>
+    }
+    def Material "Paint"
+    {
+        token outputs:surface.connect = </Panel/Paint/Surface.outputs:surface>
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (1, 0, 0)
+            color3f inputs:diffuseColor.connect = </Panel/Paint/Image.outputs:rgb>
+            token outputs:surface
+        }
+        def Shader "Image"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @paint.png@
+            float3 outputs:rgb
+        }
+    }
+}
+`.replace('#usda 1.0', '#usda 1.0\n' + shaders);
+  const png = Uint8Array.from(
+    await readFile(new URL('./fixtures/artifacts/image.png', import.meta.url)),
   );
-  const image = await readFile(new URL('./fixtures/artifacts/image.png', import.meta.url));
-  const bytes = Uint8Array.from(image).buffer;
-  let requests = 0;
-  const result = await parseUsd(scene([cube, ...shaders].join('\n')), async () => {
-    requests++;
-    return bytes;
+  const requested: string[] = [];
+  const linked = await parseUsd(buffer(panel), async (path) => {
+    requested.push(path);
+    return png.buffer;
   });
-  assert.equal(requests, 512);
-  assert.equal(result.images.size, 512);
-  assert(result.warnings.some((warning) => warning.includes('textures')));
+  assert.deepEqual(requested, ['paint.png']);
+  assert.deepEqual([...linked.images.keys()], ['paint.png']);
+  const packed = zipSync({
+    'scene.usda': new Uint8Array(buffer(panel)),
+    'paint.png': png,
+    'unused-0.png': png,
+  });
+  assert.deepEqual([...(await parseUsd(packed.buffer, missing)).images.keys()], ['paint.png']);
+  const deferred = await parseUsd(buffer(panel), missing, 'scene.usda', true);
+  const material = partsFromObject(deferred.object)[0].materials![0];
+  assert.deepEqual(material.color, [1, 0, 0]);
+  assert.deepEqual(material.mappedColor, [1, 1, 1]);
+  assert.equal(material.maps?.map?.image, 'paint.png');
 });
 
 test('the preview worker returns geometry without waiting for external texture reads', async () => {
@@ -199,6 +241,10 @@ test('local purpose opinions override the referenced prim before guide filtering
   const guide = scene(cube.replace('double size', 'uniform token purpose = "guide"\n double size'));
   assert.equal(meshes((await parseUsd(reference('render'), async () => guide)).object).length, 1);
   assert.equal((await parseUsd(reference('guide'), async () => scene(cube))).empty, true);
+  const localChild = scene(
+    'def Xform "Instance" (\n prepend references = @asset.usda@</body>\n)\n{\n def Cube "Local"\n {\n }\n}',
+  );
+  assert.equal((await parseUsd(localChild, async () => guide)).empty, true);
 });
 
 test('a real OpenUSD binary USDC crate renders supported intrinsic geometry', async () => {
