@@ -1,3 +1,4 @@
+import { maxPreviewReadBytes, previewInputLimit } from '../shared/preview-limits';
 import type {
   App,
   McpUiHostContext,
@@ -1003,7 +1004,7 @@ export async function readRange(a: Artifact, offset: number, length: number, sig
     offset < 0 ||
     length < 0 ||
     offset + length > a.size ||
-    length > previewLimit
+    length > maxPreviewReadBytes
   )
     throw new Error('Invalid preview byte range.');
   signal?.throwIfAborted();
@@ -1085,6 +1086,10 @@ export async function openPath(path: string, signal?: AbortSignal): Promise<Arti
   return artifactResponse.parse(await tool('artifact_open', { path }, signal)).artifact;
 }
 
+export async function openDependency(path: string, signal: AbortSignal): Promise<Artifact> {
+  return artifactResponse.parse(await tool('artifact_inspect', { path, dependency: true }, signal))
+    .artifact;
+}
 export async function readAsset(artifact: Artifact, path: string, signal: AbortSignal) {
   signal.throwIfAborted();
   const source = artifact.id.startsWith('local-')
@@ -1094,9 +1099,9 @@ export async function readAsset(artifact: Artifact, path: string, signal: AbortS
     : artifact.path;
   if (!source || /^(?:package|model):/i.test(path))
     throw new Error(`Open the containing folder or ZIP to load “${path}”.`);
-  const dependency = await openPath(resolveAssetPath(source, path), signal);
+  const dependency = await openDependency(resolveAssetPath(source, path), signal);
   if (dependency.entries) throw new Error(`Asset is a folder: ${path}`);
-  return readBytes(dependency, undefined, false, signal);
+  return readBytes(dependency, previewInputLimit(artifact.format), false, signal);
 }
 
 export async function cadDecoder(signal?: AbortSignal, kind = 'cad'): Promise<ArrayBuffer> {

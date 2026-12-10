@@ -15,6 +15,8 @@ import {
 } from 'three';
 import { partsFromObject, objectFromParts } from '../src/client/viewers/model-parts.js';
 
+import { modelLimits } from '../src/shared/preview-limits.js';
+import { ModelMemoryBudget } from '../src/client/viewers/model-memory.js';
 import { partBounds } from '../src/client/viewers/model-bounds.js';
 
 test('selection bounds hug a rotated block through nested transforms and worker round trips', () => {
@@ -101,4 +103,20 @@ test('linked mesh topology rejects missing vertices and mismatched attributes', 
     () => partsFromObject(new Mesh(geometry, new MeshStandardMaterial())),
     /mismatched vertex/,
   );
+});
+
+test('small meshes can cross the former 8,192 part limit', () => {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Uint8BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  const material = new MeshStandardMaterial();
+  const root = new Group();
+  for (let i = 0; i < 8200; i++) root.add(new Mesh(geometry, material));
+  assert.equal(partsFromObject(root).length, 8200);
+});
+
+test('model memory includes generated normals and index buffers before baking', () => {
+  const geometry = new BoxGeometry();
+  const memory = new ModelMemoryBudget();
+  memory.reserve(modelLimits.sceneBytes - 4096);
+  assert.throws(() => memory.baked(geometry, 6, 1), /scene memory budget/);
 });

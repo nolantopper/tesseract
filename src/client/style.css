@@ -348,8 +348,7 @@ footer {
   display: flex;
   flex-direction: column;
 }
-.model-preview-layer[data-preparing] .model-canvas,
-.model-preview-layer[data-preparing] .overlay[role='status'] {
+.model-preview-layer[data-preparing] .model-canvas {
   visibility: hidden;
 }
 .model-source-view {
@@ -405,6 +404,14 @@ footer {
   text-align: center;
   color: var(--muted);
   pointer-events: none;
+}
+.overlay.model-load-status {
+  inset: auto 0 0;
+  gap: 8px;
+  padding: 8px;
+}
+.model-load-status button {
+  pointer-events: auto;
 }
 .preview-note,
 .playback-time {

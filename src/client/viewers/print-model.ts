@@ -1,3 +1,5 @@
+import { checkModelMemory, modelNodeBytes } from './model-memory';
+import { modelLimits } from '../../shared/preview-limits';
 import { zipSync } from 'fflate';
 import { LoadingManager } from 'three';
 import { AMFLoader } from 'three/addons/loaders/AMFLoader.js';
@@ -37,8 +39,7 @@ function check3mf(root: Document) {
   }
   for (const object of resources?.querySelectorAll('object') ?? []) {
     const id = object.getAttribute('id') ?? '';
-    if (!/^\d{1,10}$/.test(id) || objects.has(id) || objects.size >= 2000)
-      throw new Error('Invalid or excessive 3MF objects.');
+    if (!/^\d{1,10}$/.test(id) || objects.has(id)) throw new Error('Invalid 3MF object ID.');
     objects.set(id, object);
   }
   if (!objects.size) throw new Error('No 3MF objects found.');
@@ -57,7 +58,8 @@ function check3mf(root: Document) {
       const child = cost(component.getAttribute('objectid') ?? '', depth + 1);
       result.nodes += child.nodes;
       result.vertices += child.vertices;
-      if (result.nodes > 2000 || result.vertices > 6_000_000)
+      checkModelMemory(result.nodes * modelNodeBytes + result.vertices * 48);
+      if (result.vertices > modelLimits.vertices)
         throw new Error('3MF component expansion exceeds the preview limit.');
     }
     visiting.delete(id);
@@ -65,11 +67,11 @@ function check3mf(root: Document) {
     return result;
   }
   const items = root.querySelector('build')?.querySelectorAll('item') ?? [];
-  if (!items.length || items.length > 2000) throw new Error('Invalid 3MF build list.');
+  if (!items.length) throw new Error('Invalid 3MF build list.');
   let templates = 0;
   for (const id of objects.keys()) {
     templates += cost(id, 0).nodes;
-    if (templates > 10_000) throw new Error('3MF build hierarchy exceeds the preview limit.');
+    checkModelMemory(templates * modelNodeBytes);
   }
   let nodes = 0;
   let vertices = 0;
@@ -77,8 +79,8 @@ function check3mf(root: Document) {
     const child = cost(item.getAttribute('objectid') ?? '', 0);
     nodes += child.nodes;
     vertices += child.vertices;
-    if (nodes > 2000 || vertices > 6_000_000)
-      throw new Error('3MF build exceeds the preview limit.');
+    checkModelMemory((templates + nodes) * modelNodeBytes + vertices * 48);
+    if (vertices > modelLimits.vertices) throw new Error('3MF build exceeds the preview limit.');
   }
 }
 

@@ -1,3 +1,4 @@
+import { modelLimits } from '../../shared/preview-limits';
 import { LoadingManager, type Object3D } from 'three';
 import { GLTFLoader, type GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
@@ -72,10 +73,12 @@ export async function parseMeshAsset(
     for (const uri of new Set(uris)) {
       signal.throwIfAborted();
       if (uri.startsWith('data:')) continue;
-      if (urls.size >= 128) throw new Error('Model exceeds the 128 linked asset limit.');
+      if (urls.size >= modelLimits.assets)
+        throw new Error('Model exceeds the 512 linked asset limit.');
       const content = await loadAsset(uri);
       bytes += content.byteLength;
-      if (bytes > 64 * 1024 * 1024) throw new Error('Model and linked assets exceed 64 MiB.');
+      if (bytes > modelLimits.assetBytes)
+        throw new Error('Model and linked assets exceed 256 MiB.');
       urls.set(uri, URL.createObjectURL(new Blob([content])));
     }
     signal.throwIfAborted();

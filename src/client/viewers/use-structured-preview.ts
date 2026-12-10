@@ -1,3 +1,4 @@
+import { previewInputLimit } from '../../shared/preview-limits';
 import { useEffect, useRef, useState } from 'react';
 import type { ViewerProps } from '../../shared/types';
 import { embeddedParserWorker, readAsset, readRange } from '../backend';
@@ -85,12 +86,13 @@ export function useStructuredPreview<T extends StructuredOutput>(
             if (!signal.aborted) post({ kind: 'bytes', id: result.id, data: value }, [value]);
           };
           try {
-            const limit = 64 * 1024 * 1024;
+            const limit = previewInputLimit(artifact.format);
             if (result.kind === 'read') {
               if (!Number.isSafeInteger(result.length) || result.length < 0)
                 throw new Error('Invalid preview byte range.');
               bytes += result.length;
-              if (bytes > limit) throw new Error('Preview exceeds the 64 MiB read limit.');
+              if (bytes > limit)
+                throw new Error(`Preview exceeds the ${limit / 1024 / 1024} MiB read limit.`);
               sendBytes(await readRange(artifact, result.start, result.length, signal));
             } else {
               if (artifact.format.id !== 'shp' || !['dbf', 'prj', 'cpg'].includes(result.extension))
@@ -101,7 +103,8 @@ export function useStructuredPreview<T extends StructuredOutput>(
                 ? companion(path, signal)
                 : readAsset(artifact, path, signal));
               bytes += content.byteLength;
-              if (bytes > limit) throw new Error('Preview exceeds the 64 MiB read limit.');
+              if (bytes > limit)
+                throw new Error(`Preview exceeds the ${limit / 1024 / 1024} MiB read limit.`);
               sendBytes(content);
             }
           } catch (error) {

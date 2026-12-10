@@ -1,3 +1,4 @@
+import { rasterLimits } from '../../shared/preview-limits';
 export type RasterGroup = {
   label: string;
   count: number;
@@ -39,7 +40,7 @@ export function labelFor(group: RasterGroup, index: number) {
   return group.labels?.[index] ?? `${group.unit} ${index + 1}`;
 }
 
-export const rasterInputLimit = 64 * 1024 * 1024;
+export const rasterInputLimit = rasterLimits.inputBytes;
 export function checkedPixels(width: number, height: number) {
   if (
     !Number.isSafeInteger(width) ||
@@ -48,7 +49,7 @@ export function checkedPixels(width: number, height: number) {
     height < 1 ||
     width > 16_384 ||
     height > 16_384 ||
-    width * height > 8_388_608
+    width * height > rasterLimits.framePixels
   )
     throw new Error('Image dimensions exceed the preview limit.');
   return width * height;

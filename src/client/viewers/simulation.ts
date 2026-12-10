@@ -1,3 +1,4 @@
+import { modelLimits } from '../../shared/preview-limits';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import {
   BoxGeometry,
@@ -20,6 +21,7 @@ import {
 } from 'three';
 import { maxModelJoints } from '../../shared/view';
 import type { Joint } from './model-joints';
+import { ModelMemoryBudget } from './model-memory';
 import { jointAttachment } from './model-parts';
 
 type Node = {
@@ -202,6 +204,7 @@ export async function parseSimulation(
   const warnings = new Set<string>();
   const articulated = new Map<Object3D, Joint>();
   let parts = 0;
+  const memory = new ModelMemoryBudget();
   let vertices = 0;
   let dependencies = 0;
   let dependencyBytes = 0;
@@ -250,11 +253,12 @@ export async function parseSimulation(
   const read = (path: string): Promise<ArrayBuffer> => {
     const known = assetCache.get(path);
     if (known) return known;
-    if (++dependencies > 128) throw new Error('Simulation exceeds 128 linked assets.');
+    if (++dependencies > modelLimits.assets)
+      throw new Error('Simulation exceeds 512 linked assets.');
     const pending = loadAsset(path).then((bytes) => {
       dependencyBytes += bytes.byteLength;
-      if (dependencyBytes > 64 * 1024 * 1024)
-        throw new Error('Linked simulation assets exceed 64 MiB.');
+      if (dependencyBytes > modelLimits.assetBytes)
+        throw new Error('Linked simulation assets exceed 256 MiB.');
       return bytes;
     });
     assetCache.set(path, pending);
@@ -263,12 +267,14 @@ export async function parseSimulation(
   const check = (object: Object3D, name: string, color?: string) => {
     object.traverse((part) => {
       if (!(part instanceof Mesh)) return;
-      if (++parts > 2000) throw new Error('Simulation exceeds 2,000 visual parts.');
+      parts++;
       const position = part.geometry.getAttribute('position');
       if (!position) throw new Error('Simulation mesh has no positions.');
       vertices += position.count;
-      if (vertices > 6_000_000) throw new Error('Simulation exceeds 6 million vertices.');
+      if (vertices > modelLimits.vertices)
+        throw new Error('Simulation exceeds 6 million vertices.');
       if (color) part.material = material(color);
+      memory.drawable(part.geometry, part.material);
       part.name = part.name ? `${name}/${part.name}` : name;
     });
     object.name = name;

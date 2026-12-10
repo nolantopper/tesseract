@@ -190,10 +190,10 @@ export async function indexZip(size: number, read: ReadRange) {
   };
 }
 
-export async function readZipEntry(entry: ZipEntry, read: ReadRange) {
+export async function readZipEntry(entry: ZipEntry, read: ReadRange, limit = archiveLimit) {
   const { localOffset, compressedSize, size, method, flags, nameBytes } = entry;
-  if (size > archiveLimit || compressedSize > archiveLimit)
-    throw new Error('ZIP entry exceeds the 64 MiB preview limit.');
+  if (size > limit || compressedSize > limit)
+    throw new Error(`ZIP entry exceeds the ${limit / 1024 / 1024} MiB preview limit.`);
   if (flags & 1) throw new Error('This ZIP entry is encrypted.');
   if (method !== 0 && method !== 8) throw new Error('This ZIP compression method is unsupported.');
   const local = await read(localOffset, localHeaderSize + nameBytes.length);

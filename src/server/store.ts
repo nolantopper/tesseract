@@ -13,6 +13,7 @@ import { fileRevision, replaceFile } from './replace-file.js';
 
 export class ArtifactStore {
   readonly artifacts = new Map<string, Artifact>();
+  private readonly dependencies = new Map<string, Artifact>();
   readonly selections = new Map<string, Selection>();
   private readonly writeGrants = new Map<string, { revision: string; token: string }>();
   private readonly pickedFiles = new Map<string, string>();
@@ -43,6 +44,9 @@ export class ArtifactStore {
     }
     return this.inspectFile(input);
   }
+  async inspectDependency(input: string) {
+    return this.inspectFile(input, undefined, undefined, undefined, this.dependencies);
+  }
   async inspectPickedFile(input: string, match?: DroppedFileMatch, signal?: AbortSignal) {
     return this.inspectFile(await realpath(input), randomUUID(), match, signal);
   }
@@ -61,6 +65,7 @@ export class ArtifactStore {
     pickedId?: string,
     match?: DroppedFileMatch,
     signal?: AbortSignal,
+    registry = this.artifacts,
   ): Promise<Artifact> {
     const file = await (pickedId ? this.files.openCanonicalFile(input) : this.files.open(input));
     try {
@@ -93,9 +98,7 @@ export class ArtifactStore {
       signal?.throwIfAborted();
       const existing = pickedId
         ? this.artifacts.get(pickedId)
-        : [...this.artifacts.values()].find(
-            (a) => a.path === file.path && !this.pickedFiles.has(a.id),
-          );
+        : [...registry.values()].find((a) => a.path === file.path && !this.pickedFiles.has(a.id));
       if (existing?.revision === revision) return existing;
       const head = Buffer.alloc(Math.min(formatProbeSize(file.path), file.stat.size));
       await file.handle.read(head, 0, head.length, 0);
@@ -116,7 +119,11 @@ export class ArtifactStore {
         }
       }
       signal?.throwIfAborted();
-      this.register(artifact);
+      if (registry === this.dependencies) {
+        if (!registry.has(artifact.id) && registry.size >= 128)
+          registry.delete(registry.keys().next().value!);
+        registry.set(artifact.id, artifact);
+      } else this.register(artifact);
       if (pickedId) this.pickedFiles.set(pickedId, file.path);
       this.selections.delete(artifact.id);
       return artifact;
@@ -212,7 +219,7 @@ export class ArtifactStore {
     return { artifact: await this.get(id) };
   }
   async read(id: string, offset: number, length: number, revision: string) {
-    const a = await this.get(id);
+    const a = this.dependencies.get(id) ?? (await this.get(id));
     if (a.revision !== revision) throw new Error('Artifact changed. Refresh the viewer.');
     if (
       !Number.isSafeInteger(offset) ||

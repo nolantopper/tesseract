@@ -13,6 +13,7 @@ import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 
 import initCad from 'occt-import-js';
 import { VTKLoader } from 'three/examples/jsm/loaders/VTKLoader.js';
+import { ModelMemoryBudget } from './model-memory';
 import { parseVtkXml } from './vtk-xml';
 import { parseLas, parseLaz } from './las';
 import { parsePcd } from './pcd';
@@ -111,13 +112,21 @@ self.onmessage = async (
       self.postMessage({ bytes }, { transfer: [bytes] });
       return;
     }
-    const parts: Part[] = [];
+    let parts: Part[] = [];
+    const memory = new ModelMemoryBudget();
     let joints: Joint[] = [];
     const transfer: ArrayBuffer[] = [];
     const add = (geometry: BufferGeometry, name: string, points = false) => {
       const positions = geometry.getAttribute('position');
       if (!positions || positions.count < 1 || positions.count > 6_000_000)
         throw new Error('Model is empty or exceeds the 6 million vertex limit.');
+      memory.baked(
+        geometry,
+        positions.itemSize +
+          (geometry.getAttribute('normal')?.itemSize ?? (points ? 0 : 3)) +
+          (geometry.getAttribute('color')?.itemSize ?? 0),
+        1,
+      );
       if (!points && !geometry.getAttribute('normal')) geometry.computeVertexNormals();
       const part: Part = { name, points, attributes: {} };
       for (const key of ['position', 'normal', 'color']) {
@@ -135,6 +144,8 @@ self.onmessage = async (
       parts.push(part);
       return part;
     };
+    const header = new Uint8Array(data, 0, Math.min(data.byteLength, 2));
+    const linkedImages = format.startsWith('usd') && !(header[0] === 0x50 && header[1] === 0x4b);
     let modelImages: Map<string, ModelImage> | undefined;
     if (['usd', 'usda', 'usdc', 'usdz', 'urdf', 'sdf', 'mjcf'].includes(format)) {
       const loadAsset = (path: string): Promise<ArrayBuffer> => request('asset', { path });
@@ -155,7 +166,7 @@ self.onmessage = async (
         );
       };
       const parsed = format.startsWith('usd')
-        ? await parseUsd(data, loadAsset, event.data.name)
+        ? await parseUsd(data, loadAsset, event.data.name, linkedImages)
         : await parseSimulation(data, format as 'urdf' | 'sdf' | 'mjcf', loadAsset, loadMesh).then(
             (model) => {
               joints = model.joints;
@@ -167,7 +178,7 @@ self.onmessage = async (
           self.postMessage({ empty: true });
           return;
         }
-        parts.push(...partsFromObject(parsed.object));
+        parts = partsFromObject(parsed.object);
         if ('images' in parsed) modelImages = parsed.images;
       } finally {
         disposeModel(parsed.object);
@@ -292,7 +303,7 @@ self.onmessage = async (
             }
           }
     }
-    self.postMessage({ parts, joints, images }, { transfer });
+    self.postMessage({ parts, joints, images, linkedImages }, { transfer });
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : 'Malformed model.' });
   }

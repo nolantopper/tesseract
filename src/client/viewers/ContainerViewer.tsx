@@ -1,3 +1,5 @@
+import { maxPreviewReadBytes, modelLimits, previewInputLimit } from '../../shared/preview-limits';
+import { detectFormat, formatProbeSize } from '../../shared/formats';
 import {
   Suspense,
   useCallback,
@@ -19,6 +21,7 @@ import {
   downloadArtifact,
   embeddedParserWorker,
   openLocalFile,
+  openDependency,
   openPath,
   readBytes,
   readRange,
@@ -326,19 +329,31 @@ export default function ContainerViewer({
   const trail = [...breadcrumbs, ...folderCrumbs];
   if (selected) trail.push({ name: leafName(selected.source), navigate: undefined });
 
-  const readEntry = async (path: string, signal: AbortSignal) => {
+  const readEntry = async (path: string, signal: AbortSignal, limit?: number) => {
     const row = contents.find((row) => row.path === path && !row.directory);
     if (!row) throw new Error(`Missing asset: ${path}`);
     if (zip) {
       const entry = zip.entries.get(path)!;
-      const data = await readZipEntry(entry, readArchive(signal));
-      return (await runArchiveWorker({ data, zipEntry: entry }, signal)).data!;
+      const data = await readZipEntry(entry, readArchive(signal), limit ?? maxPreviewReadBytes);
+      const bytes = (await runArchiveWorker({ data, zipEntry: entry }, signal)).data!;
+      const allowed =
+        limit ??
+        previewInputLimit(
+          detectFormat(
+            path,
+            new Uint8Array(bytes, 0, Math.min(bytes.byteLength, formatProbeSize(path))),
+          ),
+        );
+      if (bytes.byteLength > allowed)
+        throw new Error(`ZIP entry exceeds the ${allowed / 1024 / 1024} MiB preview limit.`);
+      return bytes;
     }
     signal.throwIfAborted();
     return Uint8Array.from(packedEntries![row.source ?? path]).buffer;
   };
 
-  const assetReader = (source: string): AssetReader => {
+  const assetReader = (source: string, child: Artifact): AssetReader => {
+    const limit = previewInputLimit(child.format);
     const cache = new Map<string, Promise<ArrayBuffer>>();
     let bytes = 0;
     return async (reference: string, signal: AbortSignal): Promise<ArrayBuffer> => {
@@ -349,7 +364,7 @@ export default function ContainerViewer({
       if (workspaceFolder) {
         if (packagePaths) {
           const candidates = await Promise.allSettled(
-            packagePaths.map((path) => openPath(`${artifact.path}/${path}`, signal)),
+            packagePaths.map((path) => openDependency(`${artifact.path}/${path}`, signal)),
           );
           signal.throwIfAborted();
           const found = candidates.flatMap((result) =>
@@ -363,7 +378,7 @@ export default function ContainerViewer({
           path = dependency.path;
         } else {
           path = resolveAssetPath(source, reference);
-          dependency = await openPath(path, signal);
+          dependency = await openDependency(path, signal);
         }
         if (dependency.entries) throw new Error(`Asset is a folder: ${reference}`);
       } else if (packagePaths) {
@@ -381,11 +396,11 @@ export default function ContainerViewer({
           zip?.entries.get(path)?.size ??
           packedEntries?.[contents.find((row) => row.path === path)?.source ?? path]?.byteLength;
         if (size === undefined) throw new Error(`Missing asset: ${reference}`);
-        if (cache.size >= 64 || size > 64 * 1024 * 1024 - bytes)
-          throw new Error('Model assets exceed the 64 MiB or 64 file preview limit.');
+        if (cache.size >= modelLimits.assets || size > modelLimits.assetBytes - bytes)
+          throw new Error('Model assets exceed the 256 MiB or 512 file preview limit.');
         bytes += size;
         pending = (
-          dependency ? readBytes(dependency, undefined, false, signal) : readEntry(path, signal)
+          dependency ? readBytes(dependency, limit, false, signal) : readEntry(path, signal, limit)
         ).catch((error) => {
           cache.delete(path);
           bytes -= size;
@@ -435,7 +450,7 @@ export default function ContainerViewer({
       }
       signal.throwIfAborted();
       beforeOpen?.();
-      const readAsset = assetReader(path);
+      const readAsset = assetReader(path, child);
       onPreview?.(child, readAsset);
       setSelected({
         path: workspaceFolder

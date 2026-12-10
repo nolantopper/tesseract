@@ -1,5 +1,9 @@
+import { modelLimits } from '../../shared/preview-limits';
 import {
   BoxGeometry,
+  Color,
+  SRGBColorSpace,
+  type MeshStandardMaterial,
   BufferGeometry,
   Float32BufferAttribute,
   Points,
@@ -19,12 +23,17 @@ import { USDAParser } from 'three/examples/jsm/loaders/usd/USDAParser.js';
 import { CrateArrayParser as USDCParser } from './usdc-parser';
 import { USDComposer } from 'three/examples/jsm/loaders/usd/USDComposer.js';
 import { decodeZipEntry, indexZip, readZipEntry } from '../../shared/zip';
-import { embeddedModelImage, readModelImage, type ModelImage } from './model-textures';
+import {
+  embeddedModelImage,
+  modelTextureSlots,
+  readModelImage,
+  type ModelImage,
+} from './model-textures';
 
 type Layer = ReturnType<USDAParser['parseData']>;
 export type UsdSpecs = Layer['specsByPath'];
 type LoadAsset = (path: string) => Promise<ArrayBuffer>;
-const maxBytes = 64 * 1024 * 1024;
+const maxBytes = modelLimits.inputBytes;
 const maxValues = 18_000_000;
 const isCrate = (data: ArrayBuffer) => new TextDecoder().decode(data.slice(0, 8)) === 'PXR-USDC';
 const layerName = (path: string) => /\.(usd|usda|usdc)$/i.test(path);
@@ -32,6 +41,22 @@ export const usdPrimPath = /^(?:\/[A-Za-z_][A-Za-z_0-9]*)+$/;
 export const usdAdjustment = 'xformOp:transform:tesseract';
 export const usdAssetRoot = 'tesseract:assetRoot';
 export const usdImportFolder = '__tesseract_imports';
+
+// Avoid rebuilding large numeric arrays one character at a time when the layer
+// contains neither block comments nor multiline strings.
+class PreviewUSDAParser extends USDAParser {
+  tree: Record<string, any> = {};
+  override parseText(text: string) {
+    this.tree = super.parseText(text);
+    return this.tree;
+  }
+  override _stripBlockComments(text: string) {
+    return text.includes('/*') ? super._stripBlockComments(text) : text;
+  }
+  override _collapseTripleQuotedStrings(text: string) {
+    return /"{3}|'{3}/.test(text) ? super._collapseTripleQuotedStrings(text) : text;
+  }
+}
 
 function applyTextPrimMetadata(tree: Record<string, unknown>, specs: UsdSpecs, parent = '') {
   for (const [key, value] of Object.entries(tree)) {
@@ -65,12 +90,52 @@ function resolvePath(base: string, relative: string, packaged: boolean) {
   return parts.join('/');
 }
 
+// The Three.js composer wraps a referenced prim under the local prim. Their
+// purpose opinions apply to the same USD prim, with the local opinion stronger.
+const authoredPurposes = new WeakMap<Object3D, string>();
+const referenceRoots = new WeakSet<Object3D>();
+function setPurpose(object: Object3D, purpose: string) {
+  authoredPurposes.set(object, purpose);
+  for (const child of object.children) if (referenceRoots.has(child)) setPurpose(child, purpose);
+}
+
+function omitGuideGeometry(parent: Object3D, inherited = 'default'): boolean {
+  let omitted = false;
+  for (const child of [...parent.children]) {
+    const purpose = authoredPurposes.get(child) ?? inherited;
+    if (omitGuideGeometry(child, purpose)) omitted = true;
+    if (purpose !== 'guide' || !(child instanceof Mesh || child instanceof Points)) continue;
+    const transform = new Group().copy(child, false);
+    while (child.children.length) transform.add(child.children[0]);
+    parent.remove(child);
+    if (transform.children.length) parent.add(transform);
+    omitted = true;
+  }
+  return omitted;
+}
+
 class StaticUsdComposer extends USDComposer {
   constructor(
     private texturePaths: ReadonlyMap<string, string>,
     private exposePaths = true,
   ) {
     super();
+  }
+
+  _applyPreviewSurface(material: MeshStandardMaterial, path: string) {
+    super._applyPreviewSurface(material, path);
+    this.saveFallback(material, path, 'inputs:diffuseColor');
+  }
+  _applyOpenPBRSurface(material: MeshStandardMaterial, path: string) {
+    super._applyOpenPBRSurface(material, path);
+    this.saveFallback(material, path, 'inputs:base_color');
+  }
+  private saveFallback(material: MeshStandardMaterial, path: string, field: string) {
+    const color = this._getAttributes(path)[field];
+    if (material.map && Array.isArray(color) && color.length >= 3)
+      material.userData.usdFallbackColor = new Color()
+        .setRGB(color[0], color[1], color[2], SRGBColorSpace)
+        .toArray();
   }
 
   _loadTexture(
@@ -121,6 +186,13 @@ class StaticUsdComposer extends USDComposer {
       const prim = path === '/' ? `/${child.name}` : `${path}/${child.name}`;
       const spec = this.specsByPath[prim];
       if (!spec || spec.specType !== 6) continue;
+      const purpose = this.specsByPath[`${prim}.purpose`]?.fields.default;
+      if (typeof purpose === 'string') setPurpose(child, purpose);
+      else {
+        const roots = child.children.filter((node) => referenceRoots.has(node));
+        const inherited = roots.length === 1 ? authoredPurposes.get(roots[0]) : undefined;
+        if (inherited) authoredPurposes.set(child, inherited);
+      }
       if (this.exposePaths && usdPrimPath.test(prim) && prim.length <= 4096)
         child.userData.usdPrimPath ??= prim;
       if (
@@ -153,7 +225,7 @@ class StaticUsdComposer extends USDComposer {
   }
 
   _resolveReference(reference: string, variants: Record<string, string> = {}) {
-    const match = reference.match(/@([^@]+)@(?:<([^>]+)>)?/);
+    const match = reference.match(/@([^@]+)@(?:\s*<([^>]+)>)?/);
     if (!match) throw new Error('Internal USD references are not supported in this preview.');
     const layer: Layer | undefined = this.assets[match[1]];
     if (!layer) throw new Error(`USD layer is missing: ${match[1]}`);
@@ -169,12 +241,17 @@ class StaticUsdComposer extends USDComposer {
       ...variants,
       ...this.externalVariantSelections,
     });
-    if (!match[2]) return object;
+    const targetPath: string | undefined = match[2] ?? root?.fields.defaultPrim;
+    if (!targetPath) {
+      for (const child of object.children) referenceRoots.add(child);
+      return object;
+    }
     let target: Object3D | undefined = object;
-    for (const name of match[2].split('/').filter(Boolean))
+    for (const name of targetPath.split('/').filter(Boolean))
       target = target?.children.find((child) => child.name === name);
-    if (!target) throw new Error(`USD reference prim is missing: ${match[2]}`);
+    if (!target) throw new Error(`USD reference prim is missing: ${targetPath}`);
     target.removeFromParent();
+    referenceRoots.add(target);
     return new Group().add(target);
   }
 }
@@ -307,13 +384,11 @@ export async function loadUsdStage(
   name = 'scene.usd',
   previewTextures = false,
 ) {
-  if (data.byteLength > maxBytes) throw new Error('USD exceeds the 64 MiB preview limit.');
+  if (data.byteLength > maxBytes) throw new Error('USD exceeds the 128 MiB preview limit.');
   const warnings = new Set<string>();
   const assets: Record<string, Layer> = Object.create(null);
   const packageFiles = new Map<string, ArrayBuffer>();
-  const images = new Map<string, ModelImage>();
   const texturePaths = new Map<string, string>();
-  const seenImages = new Set<string>();
   let readPackageImage: ((path: string) => Promise<ArrayBuffer | undefined>) | undefined;
   const loading = new Set<string>();
   const layers = new Map<string, Layer>();
@@ -330,30 +405,27 @@ export async function loadUsdStage(
       throw new Error('USDZ must begin with a USD root layer.');
     rootName = entries[0].path;
     const expanded = entries.reduce((sum, entry) => sum + entry.size, 0);
-    if (expanded > maxBytes) throw new Error('USDZ expands beyond the 64 MiB preview limit.');
+    if (expanded > modelLimits.assetBytes)
+      throw new Error('USDZ expands beyond the 256 MiB preview limit.');
     for (const entry of entries) {
       if (!layerName(entry.path)) continue;
-      packageFiles.set(entry.path, decodeZipEntry(await readZipEntry(entry, read), entry));
+      packageFiles.set(
+        entry.path,
+        decodeZipEntry(await readZipEntry(entry, read, maxBytes), entry),
+      );
     }
     if (previewTextures)
       readPackageImage = async (path) => {
         const entry = zip.entries.get(path);
         if (entry && !entry.directory)
-          return decodeZipEntry(await readZipEntry(entry, read), entry);
+          return decodeZipEntry(await readZipEntry(entry, read, maxBytes), entry);
       };
   }
 
-  const texturePath = async (layer: string, value: unknown) => {
-    if (!readPackageImage || typeof value !== 'string') return;
+  const texturePath = (layer: string, value: unknown) => {
+    if (!previewTextures || typeof value !== 'string') return;
     try {
-      const path = resolvePath(layer, value.replace(/^@|@$/g, ''), true);
-      if (!seenImages.has(path) && seenImages.size < 64) {
-        seenImages.add(path);
-        const bytes = await readPackageImage(path);
-        const image = bytes && readModelImage(bytes);
-        if (image) images.set(path, image);
-      }
-      if (!images.has(path)) return;
+      const path = resolvePath(layer, value.replace(/^@|@$/g, ''), packaged);
       // Separate the composer's sampler cache for distinct shader bindings of the same image.
       const alias = `tesseract-usdz-texture-${texturePaths.size}`;
       texturePaths.set(alias, path);
@@ -383,7 +455,7 @@ export async function loadUsdStage(
         }
       }
       totalBytes += bytes.byteLength;
-      if (totalBytes > maxBytes) throw new Error('USD layers exceed the 64 MiB preview limit.');
+      if (totalBytes > maxBytes) throw new Error('USD layers exceed the 128 MiB preview limit.');
       let layer: Layer;
       let subLayers: string[] = [];
       if (isCrate(bytes)) {
@@ -399,12 +471,12 @@ export async function loadUsdStage(
         }
         if (!/^\uFEFF?#usda 1\.0(?:\r?\n|$)/.test(text))
           throw new Error('USD layer header is invalid.');
-        const parser = new USDAParser();
-        const tree = parser.parseText(text);
-        const header = tree['#usda 1.0'];
-        subLayers = [...String(header?.subLayers ?? '').matchAll(/@([^@]+)@/g)].map((m) => m[1]);
+        const parser = new PreviewUSDAParser();
         // Treat authored overrides as sparse definitions so sublayer opinions can merge.
         layer = parser.parseData(text.replace(/^(\s*)over\s+/gm, '$1def '));
+        const tree = parser.tree;
+        const header = tree['#usda 1.0'];
+        subLayers = [...String(header?.subLayers ?? '').matchAll(/@([^@]+)@/g)].map((m) => m[1]);
         if (typeof header?.metersPerUnit === 'string')
           layer.specsByPath['/'].fields.metersPerUnit = Number(header.metersPerUnit);
         applyTextPrimMetadata(tree, layer.specsByPath);
@@ -421,7 +493,7 @@ export async function loadUsdStage(
       for (const [specPath, spec] of Object.entries(layer.specsByPath)) {
         if (['asset', 'asset[]'].includes(spec.fields.typeName)) hasAssetAttributes = true;
         if (specPath.endsWith('.inputs:file')) {
-          const alias = await texturePath(path, spec.fields.default);
+          const alias = texturePath(path, spec.fields.default);
           if (alias) spec.fields.default = alias;
           else {
             delete layer.specsByPath[specPath];
@@ -441,7 +513,7 @@ export async function loadUsdStage(
                 : '',
           );
           const references = converted.flatMap((value) => [
-            ...value.matchAll(/@([^@]+)@(?:<([^>]+)>)?/g),
+            ...value.matchAll(/@([^@]+)@(?:\s*<([^>]+)>)?/g),
           ]);
           if (references.length > 1)
             warnings.add('USD prims with multiple references use their first reference.');
@@ -483,7 +555,7 @@ export async function loadUsdStage(
     warnings,
     layerPaths,
     hasAssetAttributes,
-    images,
+    readImage: readPackageImage ?? loadAsset,
     texturePaths,
   };
 }
@@ -492,19 +564,32 @@ export async function parseUsd(
   data: ArrayBuffer,
   loadAsset: LoadAsset,
   name = 'scene.usd',
+  deferLinkedImages = false,
 ): Promise<{
   object: Object3D;
   warnings: string[];
   images: Map<string, ModelImage>;
   empty?: true;
 }> {
-  const { rootKey, assets, warnings, images, texturePaths } = await loadUsdStage(
+  const { rootKey, assets, warnings, readImage, texturePaths } = await loadUsdStage(
     data,
     loadAsset,
     name,
     true,
   );
-  let inactiveGeometry = false;
+  const images = new Map<string, ModelImage>();
+  const geometryTypes = new Set([
+    'Mesh',
+    'Points',
+    'Cube',
+    'Sphere',
+    'Cylinder',
+    'Cone',
+    'Capsule',
+    'Plane',
+  ]);
+  const layered = Object.keys(assets).length > 1;
+  let omittedGeometry = false;
   for (const [key, layer] of Object.entries(assets)) {
     const prepared: Layer = {
       specsByPath: Object.fromEntries(
@@ -521,6 +606,20 @@ export async function parseUsd(
         excluded.add(path);
         inactive.add(path);
       }
+      if (!layered && spec.specType === 6 && geometryTypes.has(spec.fields.typeName)) {
+        // Purpose is inherited. Keep the transform and children of guide geometry,
+        // including descendants that explicitly author a render or default purpose.
+        let prim = path;
+        while (prim) {
+          const purpose = prepared.specsByPath[`${prim}.purpose`]?.fields.default;
+          if (purpose === 'guide') {
+            spec.fields.typeName = 'Xform';
+            omittedGeometry = true;
+          }
+          if (purpose) break;
+          prim = prim.slice(0, prim.lastIndexOf('/'));
+        }
+      }
       if (path.endsWith('.visibility') && spec.fields.default === 'invisible')
         excluded.add(path.slice(0, -'.visibility'.length));
     }
@@ -533,11 +632,9 @@ export async function parseUsd(
             key === rootKey &&
             inactive.has(prim) &&
             spec.specType === 6 &&
-            ['Mesh', 'Points', 'Cube', 'Sphere', 'Cylinder', 'Cone', 'Capsule', 'Plane'].includes(
-              spec.fields.typeName,
-            )
+            geometryTypes.has(spec.fields.typeName)
           )
-            inactiveGeometry = true;
+            omittedGeometry = true;
           delete prepared.specsByPath[path];
         }
       }
@@ -546,6 +643,7 @@ export async function parseUsd(
     assets[key] = prepared;
   }
   const object = new StaticUsdComposer(texturePaths).compose(assets[rootKey], assets);
+  if (layered && omitGuideGeometry(object)) omittedGeometry = true;
   let vertices = 0;
   const emptyMeshes: Object3D[] = [];
   object.traverse((child) => {
@@ -556,7 +654,7 @@ export async function parseUsd(
       return;
     }
     vertices += positions?.count ?? 0;
-    if (vertices > 6_000_000) throw new Error('USD exceeds the 6 million vertex limit.');
+    if (vertices > modelLimits.vertices) throw new Error('USD exceeds the 6 million vertex limit.');
     if (positions)
       for (let i = 0; i < positions.array.length; i++)
         if (!Number.isFinite(positions.array[i]))
@@ -564,9 +662,33 @@ export async function parseUsd(
   });
   for (const empty of emptyMeshes) empty.removeFromParent();
   if (emptyMeshes.length) warnings.add('USD meshes without point data are not displayed.');
-  if (!vertices && inactiveGeometry)
-    return { object, warnings: [...warnings], images, empty: true };
+  if (!vertices && omittedGeometry) return { object, warnings: [...warnings], images, empty: true };
   if (!vertices)
     throw new Error(warnings.size ? [...warnings].join(' ') : 'No renderable USD geometry found.');
+  if (!deferLinkedImages) {
+    const paths = new Set<string>();
+    object.traverseVisible((child) => {
+      if (!(child instanceof Mesh)) return;
+      for (const surface of Array.isArray(child.material) ? child.material : [child.material]) {
+        for (const slot of modelTextureSlots) {
+          const texture = surface[slot] as Texture | undefined;
+          if (!texture) continue;
+          const path = Reflect.get(texture.userData, embeddedModelImage);
+          if (
+            typeof path === 'string' &&
+            child.geometry.hasAttribute(texture.channel ? `uv${texture.channel}` : 'uv')
+          )
+            paths.add(path);
+        }
+      }
+    });
+    for (const path of [...paths].slice(0, modelLimits.assets)) {
+      const bytes = await readImage(path).catch(() => undefined);
+      const image = bytes && readModelImage(bytes);
+      if (image) images.set(path, image);
+    }
+    if (images.size < paths.size)
+      warnings.add('Some USD textures are unavailable; material colors are shown.');
+  }
   return { object, warnings: [...warnings], images };
 }
