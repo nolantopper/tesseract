@@ -256,6 +256,20 @@ test('an implicit reference inherits purpose from the default prim with sibling 
     '(\n defaultPrim = "body"\n)',
   );
   assert.equal((await parseUsd(parent, async () => asset)).empty, true);
+  for (const separator of ['', ' ']) {
+    const explicit = buffer(
+      new TextDecoder()
+        .decode(parent)
+        .replace('@asset.usda@', `@asset.usda@${separator}</Sibling>`),
+    );
+    const parsed = await parseUsd(explicit, async () => asset);
+    assert.deepEqual(
+      meshes(parsed.object)
+        .map((mesh) => mesh.name)
+        .sort(),
+      ['Local', 'Sibling'],
+    );
+  }
 });
 
 test('a real OpenUSD binary USDC crate renders supported intrinsic geometry', async () => {

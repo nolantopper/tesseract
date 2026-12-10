@@ -225,7 +225,7 @@ class StaticUsdComposer extends USDComposer {
   }
 
   _resolveReference(reference: string, variants: Record<string, string> = {}) {
-    const match = reference.match(/@([^@]+)@(?:<([^>]+)>)?/);
+    const match = reference.match(/@([^@]+)@(?:\s*<([^>]+)>)?/);
     if (!match) throw new Error('Internal USD references are not supported in this preview.');
     const layer: Layer | undefined = this.assets[match[1]];
     if (!layer) throw new Error(`USD layer is missing: ${match[1]}`);
@@ -513,7 +513,7 @@ export async function loadUsdStage(
                 : '',
           );
           const references = converted.flatMap((value) => [
-            ...value.matchAll(/@([^@]+)@(?:<([^>]+)>)?/g),
+            ...value.matchAll(/@([^@]+)@(?:\s*<([^>]+)>)?/g),
           ]);
           if (references.length > 1)
             warnings.add('USD prims with multiple references use their first reference.');
