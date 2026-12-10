@@ -144,6 +144,8 @@ self.onmessage = async (
       parts.push(part);
       return part;
     };
+    const header = new Uint8Array(data, 0, Math.min(data.byteLength, 2));
+    const linkedImages = format.startsWith('usd') && !(header[0] === 0x50 && header[1] === 0x4b);
     let modelImages: Map<string, ModelImage> | undefined;
     if (['usd', 'usda', 'usdc', 'usdz', 'urdf', 'sdf', 'mjcf'].includes(format)) {
       const loadAsset = (path: string): Promise<ArrayBuffer> => request('asset', { path });
@@ -164,7 +166,7 @@ self.onmessage = async (
         );
       };
       const parsed = format.startsWith('usd')
-        ? await parseUsd(data, loadAsset, event.data.name)
+        ? await parseUsd(data, loadAsset, event.data.name, linkedImages)
         : await parseSimulation(data, format as 'urdf' | 'sdf' | 'mjcf', loadAsset, loadMesh).then(
             (model) => {
               joints = model.joints;
@@ -301,7 +303,7 @@ self.onmessage = async (
             }
           }
     }
-    self.postMessage({ parts, joints, images }, { transfer });
+    self.postMessage({ parts, joints, images, linkedImages }, { transfer });
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : 'Malformed model.' });
   }

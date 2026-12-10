@@ -82,6 +82,30 @@ function resolvePath(base: string, relative: string, packaged: boolean) {
   return parts.join('/');
 }
 
+// The Three.js composer wraps a referenced prim under the local prim. Their
+// purpose opinions apply to the same USD prim, with the local opinion stronger.
+const authoredPurposes = new WeakMap<Object3D, string>();
+const referenceRoots = new WeakSet<Object3D>();
+function setPurpose(object: Object3D, purpose: string) {
+  authoredPurposes.set(object, purpose);
+  for (const child of object.children) if (referenceRoots.has(child)) setPurpose(child, purpose);
+}
+
+function omitGuideGeometry(parent: Object3D, inherited = 'default'): boolean {
+  let omitted = false;
+  for (const child of [...parent.children]) {
+    const purpose = authoredPurposes.get(child) ?? inherited;
+    if (omitGuideGeometry(child, purpose)) omitted = true;
+    if (purpose !== 'guide' || !(child instanceof Mesh || child instanceof Points)) continue;
+    const transform = new Group().copy(child, false);
+    while (child.children.length) transform.add(child.children[0]);
+    parent.remove(child);
+    if (transform.children.length) parent.add(transform);
+    omitted = true;
+  }
+  return omitted;
+}
+
 class StaticUsdComposer extends USDComposer {
   constructor(
     private texturePaths: ReadonlyMap<string, string>,
@@ -138,6 +162,8 @@ class StaticUsdComposer extends USDComposer {
       const prim = path === '/' ? `/${child.name}` : `${path}/${child.name}`;
       const spec = this.specsByPath[prim];
       if (!spec || spec.specType !== 6) continue;
+      const purpose = this.specsByPath[`${prim}.purpose`]?.fields.default;
+      if (typeof purpose === 'string') setPurpose(child, purpose);
       if (this.exposePaths && usdPrimPath.test(prim) && prim.length <= 4096)
         child.userData.usdPrimPath ??= prim;
       if (
@@ -186,12 +212,16 @@ class StaticUsdComposer extends USDComposer {
       ...variants,
       ...this.externalVariantSelections,
     });
-    if (!match[2]) return object;
+    if (!match[2]) {
+      for (const child of object.children) referenceRoots.add(child);
+      return object;
+    }
     let target: Object3D | undefined = object;
     for (const name of match[2].split('/').filter(Boolean))
       target = target?.children.find((child) => child.name === name);
     if (!target) throw new Error(`USD reference prim is missing: ${match[2]}`);
     target.removeFromParent();
+    referenceRoots.add(target);
     return new Group().add(target);
   }
 }
@@ -323,6 +353,7 @@ export async function loadUsdStage(
   loadAsset: LoadAsset,
   name = 'scene.usd',
   previewTextures = false,
+  deferLinkedImages = false,
 ) {
   if (data.byteLength > maxBytes) throw new Error('USD exceeds the 128 MiB preview limit.');
   const warnings = new Set<string>();
@@ -370,11 +401,13 @@ export async function loadUsdStage(
       const path = resolvePath(layer, value.replace(/^@|@$/g, ''), packaged);
       if (!seenImages.has(path) && seenImages.size < modelLimits.assets) {
         seenImages.add(path);
-        const bytes = packaged ? await readPackageImage?.(path) : await loadAsset(path);
-        const image = bytes && readModelImage(bytes);
-        if (image) images.set(path, image);
+        if (packaged || !deferLinkedImages) {
+          const bytes = packaged ? await readPackageImage?.(path) : await loadAsset(path);
+          const image = bytes && readModelImage(bytes);
+          if (image) images.set(path, image);
+        }
       }
-      if (!images.has(path)) return;
+      if (!seenImages.has(path) || ((packaged || !deferLinkedImages) && !images.has(path))) return;
       // Separate the composer's sampler cache for distinct shader bindings of the same image.
       const alias = `tesseract-usdz-texture-${texturePaths.size}`;
       texturePaths.set(alias, path);
@@ -513,6 +546,7 @@ export async function parseUsd(
   data: ArrayBuffer,
   loadAsset: LoadAsset,
   name = 'scene.usd',
+  deferLinkedImages = false,
 ): Promise<{
   object: Object3D;
   warnings: string[];
@@ -524,6 +558,7 @@ export async function parseUsd(
     loadAsset,
     name,
     true,
+    deferLinkedImages,
   );
   const geometryTypes = new Set([
     'Mesh',
@@ -535,6 +570,7 @@ export async function parseUsd(
     'Capsule',
     'Plane',
   ]);
+  const layered = Object.keys(assets).length > 1;
   let omittedGeometry = false;
   for (const [key, layer] of Object.entries(assets)) {
     const prepared: Layer = {
@@ -552,7 +588,7 @@ export async function parseUsd(
         excluded.add(path);
         inactive.add(path);
       }
-      if (spec.specType === 6 && geometryTypes.has(spec.fields.typeName)) {
+      if (!layered && spec.specType === 6 && geometryTypes.has(spec.fields.typeName)) {
         // Purpose is inherited. Keep the transform and children of guide geometry,
         // including descendants that explicitly author a render or default purpose.
         let prim = path;
@@ -589,6 +625,7 @@ export async function parseUsd(
     assets[key] = prepared;
   }
   const object = new StaticUsdComposer(texturePaths).compose(assets[rootKey], assets);
+  if (layered && omitGuideGeometry(object)) omittedGeometry = true;
   let vertices = 0;
   const emptyMeshes: Object3D[] = [];
   object.traverse((child) => {

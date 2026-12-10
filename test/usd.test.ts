@@ -154,6 +154,22 @@ test('USD loads more than 64 companion textures and bounds distinct asset reques
   assert(result.warnings.some((warning) => warning.includes('textures')));
 });
 
+test('the preview worker returns geometry without waiting for external texture reads', async () => {
+  const input = scene(cube + '\ndef Shader "Image"\n{\n asset inputs:file = @texture.png@\n}');
+  let reads = 0;
+  const parsed = await parseUsd(
+    input,
+    async () => {
+      reads++;
+      throw new Error('Texture not ready');
+    },
+    'scene.usda',
+    true,
+  );
+  assert.equal(meshes(parsed.object).length, 1);
+  assert.equal(reads, 0);
+});
+
 test('guide geometry keeps transforms for children with an explicit render purpose', async () => {
   const data = scene(`def Cube "Guide"
 {
@@ -173,6 +189,16 @@ test('guide geometry keeps transforms for children with an explicit render purpo
     ['Shown'],
   );
   assert.equal(new Box3().setFromObject(object).getCenter(new Vector3()).x, 4);
+});
+
+test('local purpose opinions override the referenced prim before guide filtering', async () => {
+  const reference = (purpose: string) =>
+    scene(
+      `def Xform "Instance" (\n prepend references = @asset.usda@</body>\n)\n{\n uniform token purpose = "${purpose}"\n}`,
+    );
+  const guide = scene(cube.replace('double size', 'uniform token purpose = "guide"\n double size'));
+  assert.equal(meshes((await parseUsd(reference('render'), async () => guide)).object).length, 1);
+  assert.equal((await parseUsd(reference('guide'), async () => scene(cube))).empty, true);
 });
 
 test('a real OpenUSD binary USDC crate renders supported intrinsic geometry', async () => {

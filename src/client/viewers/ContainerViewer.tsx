@@ -1,5 +1,5 @@
-import { modelLimits, previewInputLimit } from '../../shared/preview-limits';
-import { detectFormat } from '../../shared/formats';
+import { maxPreviewReadBytes, modelLimits, previewInputLimit } from '../../shared/preview-limits';
+import { detectFormat, formatProbeSize } from '../../shared/formats';
 import {
   Suspense,
   useCallback,
@@ -21,6 +21,7 @@ import {
   downloadArtifact,
   embeddedParserWorker,
   openLocalFile,
+  openDependency,
   openPath,
   readBytes,
   readRange,
@@ -328,17 +329,24 @@ export default function ContainerViewer({
   const trail = [...breadcrumbs, ...folderCrumbs];
   if (selected) trail.push({ name: leafName(selected.source), navigate: undefined });
 
-  const readEntry = async (
-    path: string,
-    signal: AbortSignal,
-    limit = previewInputLimit(detectFormat(path, new Uint8Array())),
-  ) => {
+  const readEntry = async (path: string, signal: AbortSignal, limit?: number) => {
     const row = contents.find((row) => row.path === path && !row.directory);
     if (!row) throw new Error(`Missing asset: ${path}`);
     if (zip) {
       const entry = zip.entries.get(path)!;
-      const data = await readZipEntry(entry, readArchive(signal), limit);
-      return (await runArchiveWorker({ data, zipEntry: entry }, signal)).data!;
+      const data = await readZipEntry(entry, readArchive(signal), limit ?? maxPreviewReadBytes);
+      const bytes = (await runArchiveWorker({ data, zipEntry: entry }, signal)).data!;
+      const allowed =
+        limit ??
+        previewInputLimit(
+          detectFormat(
+            path,
+            new Uint8Array(bytes, 0, Math.min(bytes.byteLength, formatProbeSize(path))),
+          ),
+        );
+      if (bytes.byteLength > allowed)
+        throw new Error(`ZIP entry exceeds the ${allowed / 1024 / 1024} MiB preview limit.`);
+      return bytes;
     }
     signal.throwIfAborted();
     return Uint8Array.from(packedEntries![row.source ?? path]).buffer;
@@ -356,7 +364,7 @@ export default function ContainerViewer({
       if (workspaceFolder) {
         if (packagePaths) {
           const candidates = await Promise.allSettled(
-            packagePaths.map((path) => openPath(`${artifact.path}/${path}`, signal)),
+            packagePaths.map((path) => openDependency(`${artifact.path}/${path}`, signal)),
           );
           signal.throwIfAborted();
           const found = candidates.flatMap((result) =>
@@ -370,7 +378,7 @@ export default function ContainerViewer({
           path = dependency.path;
         } else {
           path = resolveAssetPath(source, reference);
-          dependency = await openPath(path, signal);
+          dependency = await openDependency(path, signal);
         }
         if (dependency.entries) throw new Error(`Asset is a folder: ${reference}`);
       } else if (packagePaths) {

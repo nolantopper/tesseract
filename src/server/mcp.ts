@@ -154,6 +154,7 @@ export function createMcpServer(
               : 'Inspect workspace artifact type, size, revision, and MCAP summary without transferring file contents.',
         inputSchema: z.object({
           path: z.string().min(1).max(4096),
+          dependency: (name === 'artifact_inspect' ? z.literal(true) : z.never()).optional(),
           layout: (name === 'artifact_open' ? mcapLayout : z.never()).optional(),
           editFile: (name === 'artifact_open' ? z.literal(true) : z.never()).optional(),
           editText: (name === 'artifact_open' ? z.literal(true) : z.never()).optional(),
@@ -161,9 +162,11 @@ export function createMcpServer(
         annotations: readOnly,
         _meta: { ui: name === 'artifact_open' ? { resourceUri: RESOURCE_URI } : {} },
       },
-      ({ path, layout, editFile, editText }) =>
+      ({ path, layout, editFile, editText, dependency }) =>
         run(async () => {
-          const artifact = await store.inspect(path);
+          const artifact = dependency
+            ? await store.inspectDependency(path)
+            : await store.inspect(path);
           if (editFile || editText) await store.openEditableFile(artifact, editText === true);
           if (layout) {
             if (!artifact.mcap) throw new Error('Pane layouts require an MCAP recording.');

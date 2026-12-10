@@ -1043,6 +1043,10 @@ function ModelScene({
             child instanceof T.LineSegments
           ) {
             memory.drawable(child.geometry, child.material);
+            if (child instanceof T.InstancedMesh) {
+              memory.buffer(child.instanceMatrix.array.buffer);
+              if (child.instanceColor) memory.buffer(child.instanceColor.array.buffer);
+            }
             vertices += child.geometry.getAttribute('position')?.count ?? 0;
             child.userData.viewerId = `object-${meshes.length}`;
             meshes.push(child);

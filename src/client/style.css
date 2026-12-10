@@ -348,8 +348,7 @@ footer {
   display: flex;
   flex-direction: column;
 }
-.model-preview-layer[data-preparing] .model-canvas,
-.model-preview-layer[data-preparing] .overlay[role='status'] {
+.model-preview-layer[data-preparing] .model-canvas {
   visibility: hidden;
 }
 .model-source-view {

@@ -15,7 +15,7 @@ import {
   type Part,
   type TextureBindings,
 } from './model-parts';
-import type { ModelImage } from './model-textures';
+import { readModelImage, type ModelImage } from './model-textures';
 import ModelWorker from './model.worker?worker&inline';
 import { parsePrintModel } from './print-model';
 
@@ -34,6 +34,7 @@ type WorkerResult = {
   type?: undefined;
   parts?: Part[];
   images?: Map<string, ModelImage>;
+  linkedImages?: boolean;
   joints?: Joint[];
   empty?: boolean;
   error?: string;
@@ -83,12 +84,27 @@ export async function loadModelPreview(
   if (result.empty) return { empty: true };
   const bindings: TextureBindings = new Map();
   const object = await previewObjectFromParts(result.parts ?? [], bindings, signal);
-  const images = result.images;
-  if (!images?.size) return { object, joints: result.joints };
+  const images = result.images ?? new Map<string, ModelImage>();
+  for (const name of images.keys()) if (!bindings.has(name)) images.delete(name);
+  if (!images.size && !(result.linkedImages && bindings.size))
+    return { object, joints: result.joints };
   return {
     object,
     joints: result.joints,
     async loadTextures(progress) {
+      if (result.linkedImages) {
+        progress(0, bindings.size);
+        for (const name of bindings.keys()) {
+          signal.throwIfAborted();
+          try {
+            const image = readModelImage(await loadAsset(name));
+            if (image) images.set(name, image);
+          } catch {
+            signal.throwIfAborted();
+            // Missing or unsupported images leave the authored material color visible.
+          }
+        }
+      }
       const requestedPixels = [...images.values()].reduce(
         (sum, image) => sum + image.width * image.height,
         0,

@@ -23,6 +23,25 @@ import { detectFormat } from '../src/shared/formats.js';
 import { RESOURCE_URI } from '../src/server/mcp.js';
 
 const fixtures = resolve('test/fixtures/artifacts');
+test('reading many model dependencies preserves the open artifact and its revision', async () => {
+  const dir = await mkdtemp(resolve(tmpdir(), 'tesseract-dependencies-'));
+  try {
+    const store = new ArtifactStore(await FileAccess.create([dir]));
+    await writeFile(resolve(dir, 'scene.usda'), '#usda 1.0');
+    const active = await store.inspect(resolve(dir, 'scene.usda'));
+    for (let i = 0; i < 130; i++) {
+      const path = resolve(dir, `asset-${i}.bin`);
+      await writeFile(path, Buffer.from([i]));
+      const asset = await store.inspectDependency(path);
+      assert.equal((await store.read(asset.id, 0, 1, asset.revision))[0], i);
+    }
+    assert.equal((await store.get(active.id)).revision, active.revision);
+    assert.equal(store.artifacts.size, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('router prefers file signatures and returns an explicit fallback', () => {
   assert.equal(detectFormat('model.bin', new Uint8Array([0x67, 0x6c, 0x54, 0x46])).id, 'glb');
   assert.equal(detectFormat('image.stl', new Uint8Array([0x89, 0x50, 0x4e, 0x47])).id, 'png');

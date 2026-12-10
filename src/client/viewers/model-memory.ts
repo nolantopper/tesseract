@@ -31,6 +31,12 @@ export class ModelMemoryBudget {
     );
   }
 
+  buffer(buffer: ArrayBufferLike) {
+    if (this.buffers.has(buffer)) return;
+    this.buffers.add(buffer);
+    this.reserve(buffer.byteLength * 2);
+  }
+
   drawable(geometry: BufferGeometry, material: Material | Material[]) {
     this.reserve(modelNodeBytes + geometry.groups.length * 64);
     for (const item of Array.isArray(material) ? material : [material]) {
@@ -45,11 +51,7 @@ export class ModelMemoryBudget {
     ];
     for (const attribute of attributes) {
       if (!attribute) continue;
-      const buffer = attribute.array.buffer;
-      if (!this.buffers.has(buffer)) {
-        this.buffers.add(buffer);
-        this.reserve(buffer.byteLength * 2);
-      }
+      this.buffer(attribute.array.buffer);
     }
   }
 }
